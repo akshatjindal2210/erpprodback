@@ -1,7 +1,9 @@
 /**
  * Process plan helpers (API shape).
- * Stored on prod_plan rows — not on prod_jc.
+ * Stored on prod_plan rows — JC header status rolls up from these.
  */
+import { statusLabelFromCode } from "./jobCard.config.js";
+
 export const PROCESS_STATUS = {
   PENDING: "pending",
   PLANNING: "planning",
@@ -23,6 +25,20 @@ export const PROCESS_STATUS_LABELS = {
 function normalizeStatus(raw) {
   const status = String(raw || PROCESS_STATUS.PENDING).toLowerCase();
   return PROCESS_STATUS_VALUES.includes(status) ? status : PROCESS_STATUS.PENDING;
+}
+
+/** Plan lines → main JC status + status_code (any running → Running; all hold → Hold). */
+export function rollupJcStatusFromPlanStatuses(statuses = []) {
+  const list = (Array.isArray(statuses) ? statuses : []).map(normalizeStatus);
+  let status_code = 1;
+  if (!list.length) status_code = 1;
+  else if (list.some((s) => s === PROCESS_STATUS.RUNNING)) status_code = 3;
+  else if (list.every((s) => s === PROCESS_STATUS.HOLD)) status_code = 4;
+  else if (list.every((s) => s === PROCESS_STATUS.COMPLETE)) status_code = 5;
+  else if (list.some((s) => s === PROCESS_STATUS.PLANNING || s === PROCESS_STATUS.COMPLETE || s === PROCESS_STATUS.HOLD)) {
+    status_code = 2;
+  }
+  return { status: statusLabelFromCode(status_code), status_code };
 }
 
 export function machineStatusKey(processId, machineId) {

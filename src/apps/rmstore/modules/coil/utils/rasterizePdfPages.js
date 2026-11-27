@@ -10,19 +10,29 @@ import { fileURLToPath } from "url";
 import { randomBytes } from "crypto";
 
 const CHILD = fileURLToPath(new URL("./rasterizePdfPages.child.js", import.meta.url));
-const TIMEOUT_MS = 90_000;
+const TIMEOUT_MS = 45_000;
+
+/** Lite profile for large PDFs (>20 MB) — first pages only, keep print fast. */
+const LITE_OPTS = { maxPages: 2, maxEdge: 700, quality: 55 };
 
 /**
  * @param {string} diskPath
+ * @param {{ lite?: boolean, timeoutMs?: number }} [opts]
  * @returns {Promise<string[]>} JPEG data URLs, one per page
  */
-export function rasterizePdfPages(diskPath) {
+export function rasterizePdfPages(diskPath, opts = {}) {
   const outPath = path.join(os.tmpdir(), `cfr-pdf-${randomBytes(8).toString("hex")}.json`);
+  const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : TIMEOUT_MS;
+  const env = { ...process.env };
+  if (opts.lite) {
+    env.CFR_RASTER_OPTS = JSON.stringify(LITE_OPTS);
+  }
 
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [CHILD, diskPath, outPath], {
       stdio: ["ignore", "ignore", "pipe"],
       windowsHide: true,
+      env,
     });
 
     const err = [];
@@ -47,7 +57,7 @@ export function rasterizePdfPages(diskPath) {
         /* ignore */
       }
       finish(reject, new Error("PDF rasterize timed out"));
-    }, TIMEOUT_MS);
+    }, timeoutMs);
 
     child.stderr.on("data", (chunk) => err.push(chunk));
     child.on("error", (e) => finish(reject, e));

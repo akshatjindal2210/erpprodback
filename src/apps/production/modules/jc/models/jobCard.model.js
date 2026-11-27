@@ -1,56 +1,40 @@
 import dbQuery, { withTransaction } from "../../../../../config/db/db.js";
-import { PRODUCTION_TABLES as T, ENGINEERING_TABLES as E, IMS_TABLES, RMSTORE_TABLES as R } from "../../../../../config/db/dbTables.js";
+import { PRODUCTION_TABLES as T, ENGINEERING_TABLES as E, IMS_TABLES } from "../../../../../config/db/dbTables.js";
 import { findPrimeIdsByItems, loadStages, PROCESS_TYPE } from "../../../../engineering/modules/item-process/models/itemProcess.model.js";
 import { getImsMapsSafe, canonicalCode } from "../../../../ims/lib/utils/erp-api/lookup/imsLookup.js";
 import { rmItemMap, labelStageRm } from "../../../../rmstore/modules/production/utils/erpItems.js";
 import { sqlDocDtText } from "../../../../ims/modules/box/utils/inventory/boxInventorySql.js";
-import { formatPJobCardNo, JC_START, JOB_CARD_TYPE, JOB_CARD_TYPE_DEFAULT, JOB_CARD_TYPE_KEY } from "../jobCard.config.js";
+import { formatPJobCardNo, JC_SERIES, JC_SERIES_DEFAULT, JC_SERIES_KEY, JC_START, JOB_CARD_STATUSES, JOB_CARD_STATUS_CODE, statusCodeFromLabel, statusLabelFromCode } from "../jobCard.config.js";
 import { JC_SERIES_CODE, nextJobcardno, resolveFyidForJobCard } from "../jobCardErp.js";
+import { createResolveJcForItemService, JC_RESOLVE_OUTCOME } from "../services/resolveJcForItem.service.js";
 
-/** Item RM Master wires for a prime item — used when process has RM wire ON but saved plan `rm` is empty. */
-async function itemRmFallbackByPrime(itemDcodes = [], rmMap) {
-  const dcodes = [...new Set(itemDcodes.map(Number).filter(Boolean))];
-  if (!dcodes.length) return new Map();
-  const rows = await dbQuery(
-    `SELECT item_dcode, rm_items FROM ${R.MASTER_PRODUCTION} WHERE item_dcode = ANY($1::int[]) AND is_deleted = false`,
-    [dcodes]
-  );
-  return new Map(
-    rows.map((r) => [
-      Number(r.item_dcode),
-      (Array.isArray(r.rm_items) ? r.rm_items : []).map((rm) => {
-        const live = rmMap?.get(canonicalCode(rm.rm_item_dcode));
-        return {
-          rm_item_dcode: Number(rm.rm_item_dcode),
-          rm_item_code: live?.item_code || rm.rm_item_code || `RM ${rm.rm_item_dcode}`,
-          rm_item_desc: live?.item_desc ?? rm.rm_item_desc ?? null,
-        };
-      }).filter((rm) => Number.isFinite(rm.rm_item_dcode)),
-    ])
-  );
+const PRE_RUNNING_JC = new Set(["pending", "planning"]);
+const RUNNING_OR_BEYOND_JC = new Set(["running", "hold", "complete"]);
+
+async function listJcsByPrimeItemdcode(itemdcode, client = null) {
+  const sql = `
+    SELECT docno, pjobcardno, status, status_code, created_at
+    FROM ${T.JC}
+    WHERE itemdcode = $1 AND COALESCE(is_deleted, false) = false
+    ORDER BY created_at ASC NULLS LAST, docno ASC`;
+  if (client) {
+    const out = await client.query(sql, [itemdcode]);
+    return out.rows || [];
+  }
+  return dbQuery(sql, [itemdcode]);
 }
 
-function fillEmptyProcessRm(stages = [], fallbackRm = []) {
-  if (!fallbackRm.length) return stages;
-  return stages.map((stage) => ({
-    ...stage,
-    processes: (stage.processes || []).map((p) => {
-      const wireOn = p?.rm_wire === true || p?.flags?.rm_wire === true;
-      if (!wireOn) return p;
-      if (Array.isArray(p.rm_items) && p.rm_items.length) return p;
-      return { ...p, rm_items: fallbackRm };
-    }),
-  }));
-}
+const resolveJcForPrimeItem = createResolveJcForItemService({
+  listJcsByItemdcode: listJcsByPrimeItemdcode,
+});
 
 /**
- * Maintain Job Card — DB layer (prod_job_card).
- * Stored here: type (jc=0 default | 2c=1 | …), remarks, tooling_*.
- * Shortage lines joined via ims_shortage.docno → prod_job_card.docno.
+ * Maintain Job Card — DB layer (prod_jc).
+ * Series via jcseriescode (30=JC, 31=2C). Status via status + status_code.
+ * Shortage lines joined via ims_shortage.docno → prod_jc.docno.
  */
 
-export const JOB_CARD_STATUSES = ["Pending", "Planning", "Running", "Hold", "Complete"];
-export { JOB_CARD_TYPE, JOB_CARD_TYPE_DEFAULT, JOB_CARD_TYPE_KEY };
+export { JOB_CARD_STATUSES, JOB_CARD_STATUS_CODE, JC_SERIES, JC_SERIES_DEFAULT, JC_SERIES_KEY, statusCodeFromLabel, statusLabelFromCode };
 
 /** Linked shortages (ims_shortage.docno) all is_accepted = true. */
 export function shortageFullyApprovedSql(jcAlias = "") {
@@ -69,7 +53,7 @@ export function shortageFullyApprovedSql(jcAlias = "") {
 }
 
 const UPDATABLE = [
-  "jobcarddt", "status", "remarks", "planqty",
+  "jobcarddt", "status", "status_code", "remarks", "planqty",
   "approved", "approved_by", "approved_at",
   "tooling_approved", "tooling_remark", "tooling_by", "tooling_at",
   "updated_by", "updated_at",
@@ -89,16 +73,16 @@ async function linkShortageIdsToDocno(docno, shortageIds, { onlyWhenDocnoNull = 
   else await dbQuery(sql, params);
 }
 
-const READ_COLS = `docno, pjobcardno, ${sqlDocDtText("jobcarddt")} AS jobcarddt, type, itemdcode, status, remarks,
+const READ_COLS = `docno, pjobcardno, ${sqlDocDtText("jobcarddt")} AS jobcarddt, itemdcode, status, status_code, remarks,
               jobcardno, jcseriescode, fyid, planqty,
               approved, approved_by, approved_at,
               tooling_approved, tooling_remark, tooling_by, tooling_at,
               created_by, created_at, updated_by, updated_at`;
 
-/** Register: JC type by default; only cards whose linked shortages are all approved (joined). */
-export async function findAllJobCards({ approved, type = JOB_CARD_TYPE_DEFAULT } = {}) {
-  const where = ["is_deleted = false", "type = $1", shortageFullyApprovedSql()];
-  const values = [Number(type)];
+/** Register: JC series by default; only cards whose linked shortages are all approved (joined). */
+export async function findAllJobCards({ approved, jcseriescode = JC_SERIES_DEFAULT } = {}) {
+  const where = ["is_deleted = false", "jcseriescode = $1", shortageFullyApprovedSql()];
+  const values = [Number(jcseriescode) || JC_SERIES_DEFAULT];
   if (approved === true || approved === false) where.push(`approved = $${values.push(approved)}`);
   return dbQuery(`SELECT ${READ_COLS} FROM ${T.JC} WHERE ${where.join(" AND ")} ORDER BY docno DESC`, values);
 }
@@ -131,8 +115,13 @@ export async function findJobCardByShortageIds(shortageIds = []) {
     }
   }
   if (stubDocno) {
-    await linkShortageIdsToDocno(stubDocno, ids);
-    return findJobCard(stubDocno);
+    const linked = await findJobCard(stubDocno);
+    const st = String(linked?.status || "").trim().toLowerCase();
+    // Started card (Running/Hold/Complete) — never merge more qty here; open a new stub below.
+    if (!(linked && RUNNING_OR_BEYOND_JC.has(st))) {
+      await linkShortageIdsToDocno(stubDocno, ids);
+      return findJobCard(stubDocno);
+    }
   }
 
   if (!shortages.every((s) => s.is_accepted === true)) return null;
@@ -142,21 +131,13 @@ export async function findJobCardByShortageIds(shortageIds = []) {
   const primeKeys = [...new Set(shortages.map((s) => primeOf(s.itemdcode)).filter(Boolean))];
   if (primeKeys.length !== 1) return null;
 
-  // Prefer open stub; else reuse existing JC for this prime (avoid second card after authorize).
-  const [stub] = await dbQuery(
-    `SELECT ${READ_COLS} FROM ${T.JC}
-     WHERE is_deleted = false AND itemdcode = $1
-     ORDER BY
-       CASE WHEN approved IS DISTINCT FROM true AND jobcardno IS NULL THEN 0 ELSE 1 END,
-       docno DESC
-     LIMIT 1`,
-    [primeKeys[0]]
-  );
-  if (stub) {
-    await linkShortageIdsToDocno(stub.docno, ids);
-    return stub;
+  const resolved = await resolveJcForPrimeItem({ itemdcode: primeKeys[0] });
+  if (resolved.outcome === JC_RESOLVE_OUTCOME.MERGE && resolved.jc?.docno) {
+    await linkShortageIdsToDocno(resolved.jc.docno, ids);
+    return findJobCard(resolved.jc.docno);
   }
 
+  // CREATE_NEW or Running/Hold/Complete only → new stub with THESE shortage ids' qty only.
   await applyShortageDecisionToJobCards({
     primeKeys: [primeKeys[0]],
     approved: true,
@@ -290,8 +271,7 @@ export async function assignErpNumbersToJobCard(docno, { jobcarddt, fyid, jobcar
   } else {
     jobcardno = await nextJobcardno(seriesCode, resolvedFy, client);
   }
-  const cardType = JOB_CARD_TYPE_DEFAULT;
-  const pjobcardno = formatPJobCardNo(cardType, jobcardno);
+  const pjobcardno = formatPJobCardNo(seriesCode, jobcardno);
   const out = await client.query(
     `UPDATE ${T.JC}
      SET jobcardno = $2, fyid = $3, jcseriescode = $4, pjobcardno = $5, jobcarddt = $6::date
@@ -304,11 +284,22 @@ export async function assignErpNumbersToJobCard(docno, { jobcarddt, fyid, jobcar
   return assigned;
 }
 
+/** Keep status + status_code paired whenever either is set. */
+function withStatusPair(fields = {}) {
+  const next = { ...fields };
+  if (next.status == null && next.status_code == null) return next;
+  const code = next.status_code != null ? Number(next.status_code) : statusCodeFromLabel(next.status);
+  next.status_code = code;
+  next.status = statusLabelFromCode(code);
+  return next;
+}
+
 /** `client` optional — pass transaction client when pairing with process log inserts. */
 export async function updateJobCard(docno, fields = {}, client = null) {
-  const cols = Object.keys(fields).filter((k) => UPDATABLE.includes(k));
+  const paired = withStatusPair(fields);
+  const cols = Object.keys(paired).filter((k) => UPDATABLE.includes(k));
   if (!cols.length) return null;
-  const values = cols.map((k) => (JSONB_COLS.has(k) ? JSON.stringify(fields[k] ?? []) : fields[k]));
+  const values = cols.map((k) => (JSONB_COLS.has(k) ? JSON.stringify(paired[k] ?? []) : paired[k]));
   const sql = `UPDATE ${T.JC}
      SET ${cols.map((k, i) => `${k} = $${i + 2}${JSONB_COLS.has(k) ? "::jsonb" : ""}`).join(", ")}
      WHERE docno = $1 AND is_deleted = false
@@ -362,15 +353,46 @@ export async function hardDeleteJobCard(docno, client = null) {
 
 /**
  * Accept → stub JC (docno + planqty, no ERP no). Reject → clear docno + drop empty stubs.
+ * Merge only into Pending/Planning.
+ * If only Running/Hold/Complete exists → NEW stub with THIS accept's qty only (old JC qty untouched).
  */
 export async function applyShortageDecisionToJobCards({
-  primeKeys, approved, user, shortageIdsByPrime = null, type = JOB_CARD_TYPE_DEFAULT, client = null,
-}) {
+  primeKeys,
+  approved,
+  user,
+  shortageIdsByPrime = null,
+  jcseriescode = JC_SERIES_DEFAULT,
+  client = null,
+  allowDuplicate = false,
+  forceNew = false,
+} = {}) {
   const keys = [...new Set((primeKeys || []).map(Number).filter(Boolean))];
   if (!keys.length) return 0;
-  const cardType = Number(type);
-  const run = (sql, params) =>
-    client ? client.query(sql, params).then((r) => r.rows) : dbQuery(sql, params);
+  const series = Number(jcseriescode) || JC_SERIES_DEFAULT;
+  const run = (sql, params) => client ? client.query(sql, params).then((r) => r.rows) : dbQuery(sql, params);
+  const who = user ?? "system";
+  /** forceNew still needs duplicate permission when a Pending/Planning merge target exists. */
+  const skipMerge = Boolean(forceNew) && Boolean(allowDuplicate);
+
+  const insertStubForIds = async (key, ids) => {
+    const planqty = await sumShortageQty(ids, client);
+    const insertStub = async (tx) => {
+      await tx.query(`LOCK TABLE ${T.JC} IN EXCLUSIVE MODE`);
+      const { rows: dr } = await tx.query(
+        `SELECT GREATEST(COALESCE(MAX(docno), 0) + 1, $1::int) AS docno FROM ${T.JC}`,
+        [JC_START]
+      );
+      const jcDocno = Number(dr[0].docno);
+      await tx.query(
+        `INSERT INTO ${T.JC} (docno, pjobcardno, itemdcode, status, status_code, created_by, planqty, jcseriescode)
+         VALUES ($1, NULL, $2, 'Pending', $3, $4, $5, $6)`,
+        [jcDocno, key, JOB_CARD_STATUS_CODE.PENDING, who, Number(planqty) || 0, series]
+      );
+      await linkShortageIdsToDocno(jcDocno, ids, { onlyWhenDocnoNull: false }, tx);
+    };
+    if (client) await insertStub(client);
+    else await withTransaction(insertStub);
+  };
 
   if (approved === true) {
     for (const key of keys) {
@@ -393,42 +415,30 @@ export async function applyShortageDecisionToJobCards({
           );
         }
       }
-      if (!existingStubDocno) {
-        // Reuse any JC for this prime (open stub first) — one card per prime item.
-        const [existingJc] = await run(
-          `SELECT docno FROM ${T.JC}
-           WHERE is_deleted = false AND itemdcode = $1
-           ORDER BY
-             CASE WHEN approved IS DISTINCT FROM true AND jobcardno IS NULL THEN 0 ELSE 1 END,
-             docno DESC
-           LIMIT 1`,
-          [key]
-        );
-        if (existingJc?.docno) existingStubDocno = Number(existingJc.docno);
-      }
+
       if (existingStubDocno) {
-        await linkShortageIdsToDocno(existingStubDocno, ids, { onlyWhenDocnoNull: false }, client);
+        const linked = await findJobCard(existingStubDocno);
+        const st = String(linked?.status || "").trim().toLowerCase();
+        if (linked && PRE_RUNNING_JC.has(st) && !skipMerge) {
+          await linkShortageIdsToDocno(existingStubDocno, ids, { onlyWhenDocnoNull: false }, client);
+          continue;
+        }
+        // Running/Hold/Complete (or force-new) — open a separate stub with new qty only.
+      }
+
+      const resolved = await resolveJcForPrimeItem({
+        itemdcode: key,
+        forceNew: skipMerge,
+        client,
+      });
+
+      if (resolved.outcome === JC_RESOLVE_OUTCOME.MERGE && resolved.jc?.docno) {
+        await linkShortageIdsToDocno(resolved.jc.docno, ids, { onlyWhenDocnoNull: false }, client);
         continue;
       }
 
-      const planqty = await sumShortageQty(ids, client);
-      const who = user ?? "system";
-      const insertStub = async (tx) => {
-        await tx.query(`LOCK TABLE ${T.JC} IN EXCLUSIVE MODE`);
-        const { rows: dr } = await tx.query(
-          `SELECT GREATEST(COALESCE(MAX(docno), 0) + 1, $1::int) AS docno FROM ${T.JC}`,
-          [JC_START]
-        );
-        const jcDocno = Number(dr[0].docno);
-        await tx.query(
-          `INSERT INTO ${T.JC} (docno, pjobcardno, type, itemdcode, status, created_by, planqty, jcseriescode)
-           VALUES ($1, NULL, $2, $3, 'Pending', $4, $5, $6)`,
-          [jcDocno, cardType, key, who, Number(planqty) || 0, JC_SERIES_CODE]
-        );
-        await linkShortageIdsToDocno(jcDocno, ids, { onlyWhenDocnoNull: false }, tx);
-      };
-      if (client) await insertStub(client);
-      else await withTransaction(insertStub);
+      // CREATE_NEW or only Running/Hold/Complete → new JC = sum of THESE shortage ids only.
+      await insertStubForIds(key, ids);
     }
     return keys.length;
   }
@@ -459,31 +469,31 @@ export async function applyShortageDecisionToJobCards({
     `UPDATE ${T.JC}
      SET tooling_approved = NULL, tooling_remark = NULL, tooling_by = NULL, tooling_at = NULL,
          updated_by = $3, updated_at = NOW()
-     WHERE is_deleted = false AND type = $1 AND itemdcode = ANY($2::int[])`,
-    [cardType, keys, user ?? null]
+     WHERE is_deleted = false AND jcseriescode = $1 AND itemdcode = ANY($2::int[])`,
+    [series, keys, user ?? null]
   );
   return keys.length;
 }
 
-export async function listJobCardsForTooling(register, type = JOB_CARD_TYPE_DEFAULT) {
+export async function listJobCardsForTooling(register, jcseriescode = JC_SERIES_DEFAULT) {
   const approved = shortageFullyApprovedSql();
   // Pending: decision not taken (NULL). Register: decided (true = Yes, false = No).
   const where = register
-    ? `is_deleted = false AND type = $1 AND ${approved} AND tooling_approved IS NOT NULL`
-    : `is_deleted = false AND type = $1 AND ${approved} AND tooling_approved IS NULL`;
+    ? `is_deleted = false AND jcseriescode = $1 AND ${approved} AND tooling_approved IS NOT NULL`
+    : `is_deleted = false AND jcseriescode = $1 AND ${approved} AND tooling_approved IS NULL`;
   return dbQuery(
     `SELECT DISTINCT ON (itemdcode)
-        docno, pjobcardno, type, itemdcode AS item_dcode,
+        docno, pjobcardno, jcseriescode, itemdcode AS item_dcode,
         tooling_approved AS approved, tooling_remark AS remark,
         tooling_by, tooling_at
      FROM ${T.JC}
      WHERE ${where}
      ORDER BY itemdcode, docno DESC`,
-    [Number(type)]
+    [Number(jcseriescode) || JC_SERIES_DEFAULT]
   );
 }
 
-export async function saveJobCardTooling({ primeKey, tooling, remark, user, type = JOB_CARD_TYPE_DEFAULT }) {
+export async function saveJobCardTooling({ primeKey, tooling, remark, user, jcseriescode = JC_SERIES_DEFAULT }) {
   const [row] = await dbQuery(
     `UPDATE ${T.JC}
      SET tooling_approved = $2,
@@ -494,16 +504,16 @@ export async function saveJobCardTooling({ primeKey, tooling, remark, user, type
          updated_at = NOW()
      WHERE docno = (
        SELECT docno FROM ${T.JC}
-       WHERE itemdcode = $1 AND type = $5 AND is_deleted = false AND ${shortageFullyApprovedSql()}
+       WHERE itemdcode = $1 AND jcseriescode = $5 AND is_deleted = false AND ${shortageFullyApprovedSql()}
        ORDER BY docno DESC LIMIT 1
      )
      RETURNING ${READ_COLS}`,
-    [Number(primeKey), tooling, remark ?? null, user ?? null, Number(type)]
+    [Number(primeKey), tooling, remark ?? null, user ?? null, Number(jcseriescode) || JC_SERIES_DEFAULT]
   );
   return row ?? null;
 }
 
-export async function resetJobCardToolingToPending({ primeKey, user, type = JOB_CARD_TYPE_DEFAULT }) {
+export async function resetJobCardToolingToPending({ primeKey, user, jcseriescode = JC_SERIES_DEFAULT }) {
   const [row] = await dbQuery(
     `UPDATE ${T.JC}
      SET tooling_approved = NULL,
@@ -514,29 +524,24 @@ export async function resetJobCardToolingToPending({ primeKey, user, type = JOB_
          updated_at = NOW()
      WHERE docno = (
        SELECT docno FROM ${T.JC}
-       WHERE itemdcode = $1 AND type = $3 AND is_deleted = false AND tooling_approved IS NOT NULL
+       WHERE itemdcode = $1 AND jcseriescode = $3 AND is_deleted = false AND tooling_approved IS NOT NULL
        ORDER BY docno DESC LIMIT 1
      )
      RETURNING ${READ_COLS}`,
-    [Number(primeKey), user ?? null, Number(type)]
+    [Number(primeKey), user ?? null, Number(jcseriescode) || JC_SERIES_DEFAULT]
   );
   return row ?? null;
 }
 
+/** Stages + eng column RM (via loadStages). No Item RM Master. */
 export async function loadPrimeProcesses(itemDcodes = []) {
   const result = new Map();
   const primeByItem = await findPrimeIdsByItems(itemDcodes);
   if (!primeByItem.size) return result;
-
-  const stageMap = await loadStages([...primeByItem.values()]);
-  const rmMap = await rmItemMap();
-  const itemRmByPrime = await itemRmFallbackByPrime([...primeByItem.keys()], rmMap);
+  const [stageMap, rmMap] = await Promise.all([loadStages([...primeByItem.values()]), rmItemMap()]);
   for (const [itemDcode, primeId] of primeByItem) {
     const stages = stageMap.get(primeId)?.stages;
-    if (!stages?.length) continue;
-    const labeled = await labelStageRm(stages, rmMap);
-    // Prime UI can show Item RM chips while saved process.rm is [] — fill for JC / plan.
-    result.set(itemDcode, fillEmptyProcessRm(labeled, itemRmByPrime.get(Number(itemDcode)) || []));
+    if (stages?.length) result.set(itemDcode, await labelStageRm(stages, rmMap));
   }
   return result;
 }

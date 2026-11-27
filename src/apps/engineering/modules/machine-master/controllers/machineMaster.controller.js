@@ -92,6 +92,16 @@ function parsePct(raw) {
   return Math.round(n);
 }
 
+/** Avg day minutes — blank → null (calc treats as 600 = 10h); else 1–1440. */
+function parseDayMin(raw) {
+  if (raw === undefined || raw === null || raw === "") return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0 || n > 1440) {
+    throw Object.assign(new Error("Day Min must be between 1 and 1440 (or blank)"), { statusCode: 400 });
+  }
+  return Math.round(n * 100) / 100;
+}
+
 function mergeAttachments(existing = [], uploaded = [], removeIds = []) {
   const removeSet = new Set(removeIds.map(String));
   const kept = normalizeAttachments(existing).filter((a) => a && !removeSet.has(String(a.id)));
@@ -244,6 +254,7 @@ export const createMachine = async (req, res) => {
     const setup_time = parseSeconds(req.body, "setup_time");
     const plan_pct = parsePct(req.body?.plan_pct);
     const prod_pct = parsePct(req.body?.prod_pct);
+    const day_min = parseDayMin(req.body?.day_min ?? req.body?.day_hrs);
     const make = req.body?.make != null ? String(req.body.make).trim() : null;
     const model = req.body?.model != null ? String(req.body.model).trim() : null;
     const remark = req.body?.remark != null ? String(req.body.remark).trim() : null;
@@ -282,6 +293,7 @@ export const createMachine = async (req, res) => {
       cavity,
       maccycletime,
       setup_time,
+      day_min,
       plan_pct,
       prod_pct,
       make: make || null,
@@ -370,6 +382,10 @@ export const updateMachine = async (req, res) => {
       setup_time: hasTimeInput(req.body, "setup_time") ? parseSeconds(req.body, "setup_time") : undefined,
       plan_pct: req.body?.plan_pct !== undefined ? parsePct(req.body.plan_pct) : undefined,
       prod_pct: req.body?.prod_pct !== undefined ? parsePct(req.body.prod_pct) : undefined,
+      day_min:
+        req.body?.day_min !== undefined || req.body?.day_hrs !== undefined
+          ? parseDayMin(req.body?.day_min ?? req.body?.day_hrs)
+          : undefined,
       make: req.body?.make,
       model: req.body?.model,
       remark: req.body?.remark,
@@ -389,6 +405,7 @@ export const updateMachine = async (req, res) => {
         { field: "setup_time", normalize: (v) => Math.round(Number(v)) },
         { field: "plan_pct", normalize: (v) => parsePct(v) },
         { field: "prod_pct", normalize: (v) => parsePct(v) },
+        { field: "day_min", normalize: (v) => parseDayMin(v) },
         { field: "make", normalize: (v) => (v == null || v === "" ? null : String(v).trim()) },
         { field: "model", normalize: (v) => (v == null || v === "" ? null : String(v).trim()) },
         { field: "remark", normalize: (v) => (v == null || v === "" ? null : String(v).trim()) },

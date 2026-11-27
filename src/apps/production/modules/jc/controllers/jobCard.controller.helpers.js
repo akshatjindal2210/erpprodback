@@ -8,7 +8,7 @@ import { JOB_CARD_STATUSES, findAllJobCards, findPrimeProcess, loadQtyItemsBySho
 import { loadProcessPlanMapsByJobCards } from "../../plan/models/plan.model.js";
 import { statusMapFromPicks, stripPlanStatuses } from "../processPlanStatus.js";
 import { isProductionScopeRow } from "../../shortage/utils/primeItemShortage.js";
-import { issueQtyKg, JOB_CARD_TYPE_KEY } from "../jobCard.config.js";
+import { issueQtyKg, seriesKey, statusCodeFromLabel, statusLabelFromCode } from "../jobCard.config.js";
 
 export function httpError(statusCode, message) {
   const err = new Error(message);
@@ -111,8 +111,10 @@ export async function toCardRows(cards = []) {
       prime_item_desc: info(itemdcode).item_desc || null,
       qty,
       items: items.map((it) => ({ ...it, item_code: info(it.itemdcode).item_code || String(it.itemdcode) })),
-      type: Number(c.type) || 0,
-      type_key: JOB_CARD_TYPE_KEY[Number(c.type)] || "jc",
+      jcseriescode: Number(c.jcseriescode) || 30,
+      series_key: seriesKey(c.jcseriescode),
+      status_code: Number(c.status_code) || statusCodeFromLabel(c.status),
+      status: c.status || statusLabelFromCode(c.status_code),
       shortage_approved,
       shortage_remark,
       shortage_count,
@@ -364,13 +366,18 @@ export async function prepareJobCardUpdate(req, existing) {
   let processDiffs = [];
   let nextPlan;
 
-  const status = req.body.status != null ? String(req.body.status).trim() : "";
-  if (status && status !== existing.status) {
-    if (!JOB_CARD_STATUSES.includes(status)) {
+  const statusRaw = req.body.status != null ? String(req.body.status).trim() : "";
+  if (statusRaw) {
+    const nextCode = statusCodeFromLabel(statusRaw);
+    const nextStatus = statusLabelFromCode(nextCode);
+    if (!JOB_CARD_STATUSES.includes(nextStatus)) {
       return { error: { status: 400, message: `status must be one of: ${JOB_CARD_STATUSES.join(", ")}.` } };
     }
-    fields.status = status;
-    softOpsChange = true;
+    if (nextStatus !== existing.status || Number(existing.status_code) !== nextCode) {
+      fields.status = nextStatus;
+      fields.status_code = nextCode;
+      softOpsChange = true;
+    }
   }
 
   if (req.body.remarks !== undefined) {
@@ -417,7 +424,10 @@ export async function prepareJobCardUpdate(req, existing) {
       if (req.body.machine_move === true && noMachines(built) === noMachines(existingPlan)) {
         softOpsChange = true;
       } else {
-        if (built.length && existing.status === "Pending") fields.status = "Planning";
+        if (built.length && (existing.status === "Pending" || Number(existing.status_code) === 1)) {
+          fields.status = "Planning";
+          fields.status_code = 2;
+        }
         hasBusinessChanges = true;
         softOpsChange = false;
       }

@@ -752,7 +752,10 @@ export const getShortageMasterList = async (req, res) => {
          COALESCE(SUM(CASE WHEN s.type = 'PPC' THEN COALESCE(s.qty, 0) ELSE 0 END), 0)::float AS qty_ppc,
          COALESCE(SUM(CASE WHEN s.type = 'WIP' THEN COALESCE(s.qty, 0) ELSE 0 END), 0)::float AS qty_wip,
          COALESCE(SUM(CASE WHEN s.type = 'Deviation' THEN COALESCE(s.qty, 0) ELSE 0 END), 0)::float AS qty_deviation,
-         COALESCE(SUM(CASE WHEN s.type = 'Additional' THEN COALESCE(s.qty, 0) ELSE 0 END), 0)::float AS qty_additional
+         COALESCE(SUM(CASE WHEN s.type = 'Additional' THEN COALESCE(s.qty, 0) ELSE 0 END), 0)::float AS qty_additional,
+         MAX(s.created_at) AS created_at,
+         (array_agg(NULLIF(TRIM(s.created_by), '') ORDER BY s.created_at DESC NULLS LAST))[1] AS created_by,
+         (array_agg(NULLIF(TRIM(s.remarks), '') ORDER BY s.created_at DESC NULLS LAST))[1] AS remarks
        FROM ${T.SHORTAGE} s
        WHERE ${where.join(" AND ")}
        GROUP BY s.itemdcode, to_char(s.month, 'YYYY-MM')
@@ -788,6 +791,10 @@ export const getShortageMasterList = async (req, res) => {
           })).filter((x) => x.qty > 0),
           produced_qty: produced,
           remaining_balance: total - produced,
+          created_at: r.created_at || null,
+          created_by: r.created_by || null,
+          created_by_name: r.created_by || null,
+          remarks: r.remarks || null,
         };
       })
     ));

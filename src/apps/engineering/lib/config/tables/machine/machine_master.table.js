@@ -1,6 +1,6 @@
 import dbQuery from "../../../../../../config/db/db.js";
 import { ENGINEERING_TABLES as T } from "../../../../../../config/db/dbTables.js";
-import { applyTablePatches, dropIndexesIfExist, ensureColumns, ensureUniqueIndex, patchCol, patchTableSchema } from "../../../../../../config/db/ensureDbColumns.js";
+import { applyTablePatches, dropColumnsIfExist, dropIndexesIfExist, ensureColumns, ensureUniqueIndex, patchCol, patchTableSchema } from "../../../../../../config/db/ensureDbColumns.js";
 
 export async function createMachineMasterTable() {
   await dbQuery(`
@@ -46,8 +46,11 @@ export async function createMachineMasterTable() {
     { name: "industry_4_0", addSql: "industry_4_0 TEXT NOT NULL DEFAULT ''" },
     { name: "plan_pct", addSql: "plan_pct INTEGER NOT NULL DEFAULT 80" },
     { name: "prod_pct", addSql: "prod_pct INTEGER NOT NULL DEFAULT 80" },
+    /** Avg machine minutes / day for plan suggest (blank → treat as 600 = 10h). */
+    { name: "day_min", addSql: "day_min NUMERIC(8,2) NULL" },
     { name: "attribute_ids", addSql: "attribute_ids INTEGER[] NOT NULL DEFAULT '{}'" },
   ]);
+  await dropColumnsIfExist(dbQuery, T.MACHINE_MASTER, ["day_hrs"]);
 
   await patchTableSchema(dbQuery, T.MACHINE_MASTER, {
     columns: [patchCol("is_active", "BOOLEAN NOT NULL DEFAULT true")],

@@ -19,9 +19,18 @@ const CMAP_URL = `${pathToFileURL(path.join(PDFJS_ROOT, "cmaps")).href}/`;
 const STANDARD_FONT_DATA_URL = `${pathToFileURL(path.join(PDFJS_ROOT, "standard_fonts")).href}/`;
 const WASM_URL = `${pathToFileURL(path.join(PDFJS_ROOT, "wasm")).href}/`;
 
-const MAX_EDGE_PX = 1100;
-const MAX_PAGES = 24;
-const JPEG_QUALITY = 78;
+function rasterOptsFromEnv() {
+  try {
+    return JSON.parse(process.env.CFR_RASTER_OPTS || "{}") || {};
+  } catch {
+    return {};
+  }
+}
+
+const RASTER_OPTS = rasterOptsFromEnv();
+const MAX_EDGE_PX = Number(RASTER_OPTS.maxEdge) > 0 ? Number(RASTER_OPTS.maxEdge) : 1100;
+const MAX_PAGES = Number(RASTER_OPTS.maxPages) > 0 ? Number(RASTER_OPTS.maxPages) : 24;
+const JPEG_QUALITY = Number(RASTER_OPTS.quality) > 0 ? Number(RASTER_OPTS.quality) : 78;
 
 class ReportCanvasFactory {
   constructor(_opts = {}) {}

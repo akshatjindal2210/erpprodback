@@ -2,7 +2,7 @@ import { findIssueRequests, findIssueRequestJobCardRows, findIssueRequest, findI
 import { ISSUE_REQUEST_MACHINE_JOB_CARD_LOCK } from "../../../lib/config/app.config.js";
 import { replaceIssueRequestJobCards } from "../models/issueRequestJobCard.model.js";
 import { findProduction, findProductions } from "../../production/models/productionMaster.model.js";
-import { normalizeRmItems, productionAllowedRmCodes, rmFieldList } from "../../production/utils/productionRmHelpers.js";
+import { normalizeRmItemCodeKey, normalizeRmItems, productionAllowedRmCodes, rmFieldList } from "../../production/utils/productionRmHelpers.js";
 import { loadMappedItems, mergeProductionSnapshot } from "../../production/utils/erpItems.js";
 import { hasIssueRmMappedPermission, isSuperAdminUser } from "../../../lib/utils/rmstoreSpecialPermissions.js";
 import { findCoilByUid } from "../../coil/models/coil.model.js";
@@ -20,7 +20,14 @@ import { buildIssueRequestPrintDocument, sanitizeIssueRequestPrintCompanyInfo } 
 const MODULE = "rm_issue_request";
 const log = createRmstoreActivityLogger(MODULE);
 
-async function resolveCoils(coilInputs, { allowedRmItemCodes = null } = {}) {
+/** super_admin + body flag — allow issue above required/pending RM. */
+function wantSkipRmQtyCap(req) {
+  if (!isSuperAdminUser(req?.user)) return false;
+  const v = req?.body?.skip_rm_qty_cap;
+  return v === true || String(v).toLowerCase() === "true";
+}
+
+async function resolveCoils(coilInputs, { allowedRmItemCodes = null, allowedRmItemDcode = null } = {}) {
   const uids = coilInputs
     .map((c) => (typeof c === "string" ? c.trim() : String(c?.coil_no_uid || "").trim()))
     .filter(Boolean);
@@ -30,9 +37,10 @@ async function resolveCoils(coilInputs, { allowedRmItemCodes = null } = {}) {
       ? null
       : new Set(
           [...allowedRmItemCodes]
-            .map((c) => String(c || "").trim().toUpperCase())
+            .map((c) => normalizeRmItemCodeKey(c))
             .filter(Boolean)
         );
+  const allowedDcode = Number(allowedRmItemDcode);
 
   const resolved = [];
   const seen = new Set();
@@ -65,10 +73,12 @@ async function resolveCoils(coilInputs, { allowedRmItemCodes = null } = {}) {
                 : "Approve MRN stickers and complete QC Check first.";
       throw Object.assign(new Error(`Coil ${uid} is not available. ${reason}`), { status: 400 });
     }
-    // Issue Request FG pool = store-in (location set) + unassigned / coil area (no location)
-    if (allowed && allowed.size > 0) {
-      const code = String(coil.item_code || "").trim().toUpperCase();
-      if (!allowed.has(code)) {
+    // Prefer item_dcode; else whitespace-normalized item_code
+    if ((allowed && allowed.size > 0) || (Number.isFinite(allowedDcode) && allowedDcode > 0)) {
+      const coilDcode = Number(coil.item_dcode);
+      const byDcode = Number.isFinite(allowedDcode) && allowedDcode > 0 && Number.isFinite(coilDcode) && coilDcode === allowedDcode;
+      const byCode = allowed?.has(normalizeRmItemCodeKey(coil.item_code));
+      if (!byDcode && !byCode) {
         throw Object.assign(
           new Error(`Coil ${uid} has RM item ${coil.item_code}, which is not mapped for this issue request.`),
           { status: 400 }
@@ -294,7 +304,7 @@ async function resolveProductionForItem({ itemdcode, item_code } = {}) {
  * Normalize job_cards payload and resolve coils + production mapping per JC.
  * @returns {{ jobCards, flatCoils, requestedQty, headerProdFields, allowedRmCodes }}
  */
-async function buildJobCardsPayload(rawCards, { excludeIssueUid = null, user = null } = {}) {
+async function buildJobCardsPayload(rawCards, { excludeIssueUid = null, user = null, skipRmQtyCap = false } = {}) {
   if (!Array.isArray(rawCards) || !rawCards.length) {
     throw Object.assign(new Error("Add at least one job card."), { status: 400 });
   }
@@ -361,7 +371,7 @@ async function buildJobCardsPayload(rawCards, { excludeIssueUid = null, user = n
     const alreadyIssued = issuedByJc.get(jcKey) || 0;
     const remainingRm =
       rm_weight > 0 ? Math.max(0, Math.round((rm_weight - alreadyIssued) * 1000) / 1000) : null;
-    if (remainingRm != null && remainingRm <= 0) {
+    if (!skipRmQtyCap && remainingRm != null && remainingRm <= 0) {
       throw Object.assign(
         new Error(
           `Required RM weight (${rm_weight}) is already issued for job card ${pjobcardno}.` +
@@ -376,11 +386,10 @@ async function buildJobCardsPayload(rawCards, { excludeIssueUid = null, user = n
     const dispatch_qty =
       Number.isFinite(dispatchRaw) && dispatchRaw > 0
         ? dispatchRaw
-        : remainingRm != null && issue_qty > remainingRm + 1e-9
+        : !skipRmQtyCap && remainingRm != null && issue_qty > remainingRm + 1e-9
           ? remainingRm
           : issue_qty;
-    // Typed dispatch ≤ remaining required; issue_qty (coil total) may overshoot
-    if (remainingRm != null && dispatch_qty > remainingRm + 1e-9) {
+    if (!skipRmQtyCap && remainingRm != null && dispatch_qty > remainingRm + 1e-9) {
       throw Object.assign(
         new Error(
           `Dispatch qty cannot exceed required RM (${remainingRm}) for job card ${pjobcardno}.` +
@@ -428,7 +437,7 @@ async function buildJobCardsPayload(rawCards, { excludeIssueUid = null, user = n
 
     let resolved;
     try {
-      resolved = await resolveCoils(coilInputs, { allowedRmItemCodes });
+      resolved = await resolveCoils(coilInputs, { allowedRmItemCodes, allowedRmItemDcode: selectedRm.rm_item_dcode });
     } catch (e) {
       throw e;
     }
@@ -759,9 +768,10 @@ export const createIssueRequest = async (req, res) => {
     const user = auditUserName(req);
 
     let built;
+    const skipRmQtyCap = wantSkipRmQtyCap(req);
     if (Array.isArray(req.body?.job_cards) && req.body.job_cards.length) {
       try {
-        built = await buildJobCardsPayload(req.body.job_cards, { user: req.user });
+        built = await buildJobCardsPayload(req.body.job_cards, { user: req.user, skipRmQtyCap });
       } catch (e) {
         return res.status(e.status || 400).json({ success: false, message: e.message });
       }
@@ -789,6 +799,7 @@ export const createIssueRequest = async (req, res) => {
       try {
         resolved = await resolveCoils(coilInputs, {
           allowedRmItemCodes: allowedRmItemCodes.length ? allowedRmItemCodes : null,
+          allowedRmItemDcode: prodFields.rm_item_dcode,
         });
       } catch (e) {
         return res.status(e.status || 400).json({ success: false, message: e.message });
@@ -827,7 +838,10 @@ export const createIssueRequest = async (req, res) => {
     try {
       row = await withTransaction(async (client) => {
         await lockCoilUidsForReserve(client, coilUids);
-        await assertIssueRequestCoilsAvailable(built.jobCards, { client });
+        await assertIssueRequestCoilsAvailable(built.jobCards, {
+          client,
+          skipRmQtyCap,
+        });
 
         const created = await insertIssueRequest(
           {
@@ -928,10 +942,16 @@ export const updateIssueRequestCtrl = async (req, res) => {
     let coils = await findIssueRequestCoils(id);
     let jobCardsChanged = false;
 
+    const skipRmQtyCap = wantSkipRmQtyCap(req);
+
     if (Array.isArray(req.body?.job_cards)) {
       let built;
       try {
-        built = await buildJobCardsPayload(req.body.job_cards, { excludeIssueUid: id, user: req.user });
+        built = await buildJobCardsPayload(req.body.job_cards, {
+          excludeIssueUid: id,
+          user: req.user,
+          skipRmQtyCap,
+        });
       } catch (e) {
         return res.status(e.status || 400).json({ success: false, message: e.message });
       }
@@ -952,6 +972,7 @@ export const updateIssueRequestCtrl = async (req, res) => {
       try {
         resolved = await resolveCoils(req.body.coils, {
           allowedRmItemCodes: headerRm.rm_item_code ? [headerRm.rm_item_code] : null,
+          allowedRmItemDcode: headerRm.rm_item_dcode,
         });
       } catch (e) {
         return res.status(e.status || 400).json({ success: false, message: e.message });
@@ -1040,6 +1061,7 @@ export const updateIssueRequestCtrl = async (req, res) => {
           await assertIssueRequestCoilsAvailable(jobCards, {
             excludeIssueUid: id,
             client,
+            skipRmQtyCap,
           });
         }
 

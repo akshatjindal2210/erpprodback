@@ -1,18 +1,89 @@
-/**
- * prod_plan — one row = one process + machine on a job card.
- *
- * Main flow when JC is saved:
- *   saveJobCardPlan → sync rows → apply SA status → stage-1 = planning
- */
+/** prod_plan model — planCols() aliases DB cols to FE keys. */
 import dbQuery from "../../../../../config/db/db.js";
 import { PRODUCTION_TABLES as T, ENGINEERING_TABLES as E } from "../../../../../config/db/dbTables.js";
-import { buildProcessPlanFromPlanRows, machineStatusKey, parseProcessPlan, PROCESS_STATUS, PROCESS_STATUS_VALUES, stripPlanStatuses } from "../../jc/processPlanStatus.js";
-import { calcJobCardProductionTime, machineEstForPlan } from "../../jc/jobCardProductionTime.js";
-import { findPrimeProcess } from "../../jc/models/jobCard.model.js";
-import { createEntry } from "../../entry/models/entry.model.js";
-import { getShiftsPerDay, listActiveShiftCodes } from "./planManpower.model.js";
+import { buildProcessPlanFromPlanRows, machineStatusKey, parseProcessPlan, PROCESS_STATUS, PROCESS_STATUS_VALUES, rollupJcStatusFromPlanStatuses, stripPlanStatuses } from "../../jc/processPlanStatus.js";
+import { updateJobCard } from "../../jc/models/jobCard.model.js";
+import { ratesByMac } from "./planManpower.model.js";
 import { getImsMapsSafe, canonicalCode } from "../../../../ims/lib/utils/erp-api/lookup/imsLookup.js";
 import { issueQtyKg } from "../../jc/jobCard.config.js";
+import { calcMachineSetupRunMins } from "../../jc/jobCardProductionTime.js";
+import { canComplete, canStart } from "../utils/schedule/planSchedule.js";
+import { nextQueueSeq, pickQueueSeq } from "../utils/live-dates/planLiveDates.js";
+import { getProductionCompleteQtyTolerancePct } from "../../../../core/configuration/models/appConfig.model.js";
+
+/**
+ * Produced qty for a plan stage = SUM(prod_entry.prd_qty) for this JC + process
+ * (legacy rows with null run_proc matched by machine).
+ */
+async function producedQtyForPlanLine(line) {
+  const empty = { produced: 0, entry_count: 0 };
+  const jc = String(line?.pjobcardno || "").trim();
+  if (!jc) return empty;
+  const proc = Number(line?.proccode);
+  const mac = Number(line?.maccode);
+  const hasProc = Number.isFinite(proc) && proc > 0;
+  const hasMac = Number.isFinite(mac) && mac > 0;
+
+  let sql = `SELECT COALESCE(SUM(prd_qty), 0) AS produced_qty,
+                   COUNT(*)::int AS entry_count
+    FROM ${T.ENTRY}
+    WHERE COALESCE(is_deleted, false) = false
+      AND jc = $1`;
+  const params = [jc];
+
+  if (hasProc && hasMac) {
+    sql += ` AND (run_proc = $2 OR (run_proc IS NULL AND machine = $3))`;
+    params.push(proc, mac);
+  } else if (hasProc) {
+    sql += ` AND run_proc = $2`;
+    params.push(proc);
+  } else if (hasMac) {
+    sql += ` AND machine = $2`;
+    params.push(mac);
+  }
+
+  const [row] = await runQuery(sql, params);
+  return {
+    produced: Math.max(0, Number(row?.produced_qty) || 0),
+    entry_count: Math.max(0, Number(row?.entry_count) || 0),
+  };
+}
+
+/**
+ * ±% gate vs JC plan qty — only when Production Entry already has rows.
+ * No prod_entry yet (planning) → skip; Entry live later → auto-enforces. No Settings switch.
+ */
+async function assertCompleteQtyWithinTolerance(line) {
+  const { produced, entry_count } = await producedQtyForPlanLine(line);
+  if (!(entry_count > 0)) return { ok: true, skipped: true, produced: 0, entry_count: 0 };
+
+  const required = Math.max(0, Number(line?.qty) || 0);
+  const tolPct = await getProductionCompleteQtyTolerancePct();
+  const band = required * (tolPct / 100);
+  const lo = required - band;
+  const hi = required + band;
+  if (produced >= lo && produced <= hi) {
+    return { ok: true, produced, required, tolPct, lo, hi, entry_count };
+  }
+
+  const fmt = (n) => {
+    const v = Number(n);
+    if (!Number.isFinite(v)) return "0";
+    return Number.isInteger(v) ? String(v) : String(Math.round(v * 100) / 100);
+  };
+  const err = new Error(
+    `Cannot complete — produced qty ${fmt(produced)} is outside ±${fmt(tolPct)}% of required qty ${fmt(required)} (allowed ${fmt(lo)}–${fmt(hi)}).`
+  );
+  err.statusCode = 400;
+  throw err;
+}
+
+/** Keep in sync with frontend BOARD_REORDER_MSG (job-card-board/board.js). */
+const BOARD_REORDER_MSG = {
+  running: "Hold this job first to move it.",
+  complete: "Completed jobs cannot be moved.",
+  runningMustTop: "Running jobs must stay at the top.",
+};
 
 /** RM required KG for the JC (same formula as Maintain Job Card "RM Required"). */
 async function rmQtyKgForCard(card) {
@@ -27,7 +98,7 @@ async function rmQtyKgForCard(card) {
   }
 }
 
-/** One RM wire for the plan row → `{ itemdcode, qty }`. */
+/** Process-plan RM wire → prod_plan.rmitemdcode + rmqty (KG). */
 function rmCols(stageRm, rmQty) {
   const r = (stageRm || [])[0];
   const itemdcode = Number(r?.itemdcode ?? r?.rm_item_dcode);
@@ -37,67 +108,31 @@ function rmCols(stageRm, rmQty) {
   };
 }
 
-/** Hold on board → one production entry for this machine / JC / current (or last) shift. */
-async function createEntryOnHold(line, user) {
-  const mac = Number(line?.maccode);
-  const jc = String(line?.pjobcardno || "").trim();
-  if (!(mac > 0) || !jc) return;
-
-  const today = new Date();
-  const ymd = [
-    today.getFullYear(),
-    String(today.getMonth() + 1).padStart(2, "0"),
-    String(today.getDate()).padStart(2, "0"),
-  ].join("-");
-
-  const shifts = await listActiveShiftCodes();
-  const hm = `${String(today.getHours()).padStart(2, "0")}:${String(today.getMinutes()).padStart(2, "0")}`;
-  let shiftMeta =
-    shifts.find((s) => {
-      const start = String(s.start_time || "").slice(0, 5);
-      const end = String(s.end_time || "").slice(0, 5);
-      if (!start || !end) return false;
-      if (start <= end) return hm >= start && hm <= end;
-      return hm >= start || hm <= end;
-    }) || shifts[shifts.length - 1] || { id: 1 };
-
-  const [mp] = await dbQuery(
-    `SELECT emp_code, emp_name FROM ${T.PLAN_MANPOWER}
-     WHERE maccode = $1 AND plan_date = $2::date AND shift_no = $3
-     ORDER BY id LIMIT 1`,
-    [mac, ymd, Number(shiftMeta.id) || 1]
-  );
-
-  try {
-    await createEntry(
-      {
-        jc,
-        docdt: ymd,
-        shift: Number(shiftMeta.id) || 1,
-        machine: mac,
-        run_proc: line.proccode != null ? Number(line.proccode) : null,
-        operator_id: mp?.emp_code || null,
-        operator: mp?.emp_name || null,
-        start_time: shiftMeta.start_time || null,
-        end_time: shiftMeta.end_time || null,
-        hours: Number(shiftMeta.hours) > 0 ? Number(shiftMeta.hours) : null,
-      },
-      user || "System"
-    );
-  } catch {
-    /* duplicate cell / validation — hold status still saved */
-  }
-}
+/**
+ * Production Planning is planning-only for now.
+ * Hold / Done / FIFO use prod_plan_log + manpower — do NOT write prod_entry from Plan.
+ * (Entry module stays separate; wire later when shop-floor entry owns qty.)
+ */
 
 const JOIN = `
   LEFT JOIN ${E.PROCESS_MASTER} pr ON pr.proccode = p.proccode AND COALESCE(pr.is_deleted, false) = false
   LEFT JOIN ${E.MACHINE_MASTER} m ON m.maccode = p.maccode AND COALESCE(m.is_deleted, false) = false`;
 
-const LIST_SQL = `SELECT p.docno, p.pjobcardno, p.proccode, p.maccode, p.stage_no, p.status,
-  p.itemdcode AS rm_itemdcode, p.qty AS rm_qty,
-  p.sys_start, p.sys_end, p.act_start, p.act_end, p.mp_start, p.mp_end,
-  p.created_by, p.created_by AS created_by_name, p.created_at,
-  p.updated_by, p.updated_by AS updated_by_name, p.updated_at,
+/**
+ * DB cols (stageno, rmitemdcode, seq, …) → legacy API keys (pjobcardno, stage_no, …).
+ * Pass a table alias ("p") for joins; "" for UPDATE … RETURNING.
+ */
+function planCols(alias = "") {
+  const a = alias ? `${alias}.` : "";
+  return `${a}docno, ${a}pjobcardno, ${a}proccode, ${a}maccode, ${a}stageno AS stage_no, ${a}status,
+  ${a}rmitemdcode AS rm_itemdcode, ${a}rmqty AS rm_qty,
+  ${a}seq AS queue_seq, ${a}actstart AS act_start, ${a}actend AS act_end,
+  ${a}setupmin AS setup_min, ${a}runmin AS run_min,
+  ${a}userc AS created_by, ${a}userc AS created_by_name, ${a}datec AS created_at,
+  ${a}usere AS updated_by, ${a}usere AS updated_by_name, ${a}datee AS updated_at`;
+}
+
+const LIST_SQL = `SELECT ${planCols("p")},
   pr.procname AS process_name, pr.deptname AS process_deptname, m.macname AS machine_name,
   j.docno AS job_card_docno, j.itemdcode, j.planqty AS qty,
   j.jobcarddt, j.status AS card_status
@@ -115,115 +150,25 @@ function userName(value) {
   return String(value || "").trim() || "System";
 }
 
-function toDate(value) {
-  const s = String(value || "").trim().slice(0, 10);
-  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
-}
-
-/** sys_end / mp_end from start date + how many shifts needed. */
-function addShiftsToDate(startDate, shifts, shiftsPerDay = 1) {
-  if (!startDate || !shifts) return startDate;
-  const perDay = Math.max(1, Number(shiftsPerDay) || 1);
-  const daysToAdd = Math.floor((Number(shifts) - 1) / perDay);
-  const d = new Date(`${startDate}T12:00:00`);
-  d.setDate(d.getDate() + daysToAdd);
-  return d.toISOString().slice(0, 10);
-}
-
-function addCalendarDays(ymd, n) {
-  if (!ymd) return null;
-  const d = new Date(`${ymd}T12:00:00`);
-  d.setDate(d.getDate() + (Number(n) || 0));
-  return d.toISOString().slice(0, 10);
-}
-
 /**
- * Set sys_start / sys_end by stage order for one JC.
- *
- *   Stage 1  → start = jobcarddt, end = start + shifts
- *   Stage 2+ → start = previous stage end + 1 day, end = start + shifts
- *              (maal stage1 se aata hai — stage2 pehle start nahi)
- *
- * Board PL.DT = COALESCE(mp_start, sys_start). Seeded / early mp on stage 2+
- * (same day as stage 1) is cleared so cascaded sys_start shows.
+ * Backfill queue_seq for lines that never got one (legacy / race).
+ * Any finite value is valid (including negatives / fractions from top-insert).
+ * Only null / blank → append MAX+1 on that machine.
  */
-async function cascadePlanSysDates(card, client = null) {
-  const pjc = String(card?.pjobcardno || "").trim();
-  const jcDate = toDate(card?.jobcarddt);
-  if (!pjc || !jcDate) return;
-
+async function ensurePlanQueueSeq(pjobcardno, client = null) {
+  const pjc = String(pjobcardno || "").trim();
+  if (!pjc) return;
   const rows = await runQuery(
-    `SELECT docno, maccode, stage_no, mp_start, mp_end
-     FROM ${T.PLAN} WHERE pjobcardno = $1
-     ORDER BY stage_no NULLS LAST, docno`,
+    `SELECT docno, maccode, seq AS queue_seq FROM ${T.PLAN} WHERE pjobcardno = $1 ORDER BY docno`,
     [pjc],
     client
   );
-  if (!rows.length) return;
-
-  const shiftsPerDay = await getShiftsPerDay();
-  let estimate = null;
-  try {
-    const prime = await findPrimeProcess(Number(card.itemdcode));
-    if (prime?.length) {
-      const maps = await loadProcessPlanMapsByJobCards([pjc], client);
-      estimate = calcJobCardProductionTime({
-        qty: Number(card.planqty) || 0,
-        stages: prime,
-        process_plan: maps.get(pjc) || [],
-      });
+  for (const row of rows || []) {
+    if (row.queue_seq != null && row.queue_seq !== "" && Number.isFinite(Number(row.queue_seq))) {
+      continue;
     }
-  } catch (_) {
-    /* estimate optional */
-  }
-
-  const firstStageNo = Math.min(...rows.map((r) => Number(r.stage_no) || 1));
-  let start = jcDate;
-  let prevStage = null;
-  let stageEnd = null;
-  const now = new Date();
-
-  for (const row of rows) {
-    const stage = Number(row.stage_no) || 1;
-    if (prevStage != null && stage !== prevStage) {
-      start = stageEnd ? addCalendarDays(stageEnd, 1) : jcDate;
-      stageEnd = null;
-    }
-    prevStage = stage;
-
-    const shifts = machineEstForPlan(estimate, row.maccode, stage)?.shifts ?? estimate?.shifts;
-    const end = addShiftsToDate(start, shifts, shiftsPerDay);
-    if (end && (!stageEnd || end > stageEnd)) stageEnd = end;
-
-    const mp = toDate(row.mp_start);
-    const mpEnd = toDate(row.mp_end);
-    /** Stage 2+ mp before cascaded start = seed / invalid — drop so PL.DT uses sys_start. */
-    const wipeMp = stage > firstStageNo && !!mp && !!start && mp < start;
-    /**
-     * mp_end only when full stage hours are planned.
-     * Same-day start=end while many shifts still needed → clear premature end.
-     */
-    const wipeEnd =
-      wipeMp ||
-      (!!mp && !!mpEnd && mpEnd === mp && (Number(shifts) || 0) > Math.max(1, shiftsPerDay));
-
-    await runQuery(
-      `UPDATE ${T.PLAN}
-       SET sys_start = $2::date, sys_end = $3::date,
-           mp_start = CASE WHEN $4::boolean THEN NULL ELSE mp_start END,
-           mp_end   = CASE WHEN $5::boolean THEN NULL ELSE mp_end END,
-           updated_at = $6
-       WHERE docno = $1`,
-      [row.docno, start, end, wipeMp, wipeEnd, now],
-      client
-    );
-
-    /**
-     * Do NOT delete prod_plan_manpower here.
-     * cascadePlanSysDates runs on every /plan/table read — wiping by maccode
-     * removed shared-machine bookings (and left the calendar showing stale UI).
-     * Stage gates stay in FIFO + shift-op save validation instead.
-     */
+    const seq = await nextQueueSeq(runQuery, T.PLAN, row.maccode, client);
+    await runQuery(`UPDATE ${T.PLAN} SET seq = $2 WHERE docno = $1`, [row.docno, seq], client);
   }
 }
 
@@ -234,6 +179,24 @@ function getFirstStageNo(plan) {
   return nums.length ? Math.min(...nums) : 1;
 }
 
+/** Attach IMS item_code from prod_plan.rmitemdcode (API key rm_itemdcode). */
+export async function withRmItemCodes(rows = []) {
+  if (!rows?.length) return rows || [];
+  let itemMap;
+  try {
+    ({ itemMap } = await getImsMapsSafe());
+  } catch {
+    return rows;
+  }
+  if (!itemMap?.size) return rows;
+  return rows.map((row) => {
+    const d = Number(row?.rm_itemdcode);
+    if (!(d > 0)) return row;
+    const code = itemMap.get(canonicalCode(d))?.item_code;
+    return code ? { ...row, rm_item_code: String(code).trim() } : row;
+  });
+}
+
 /** Build process_plan[] map for many job cards (for list / JC helpers). */
 export async function loadProcessPlanMapsByJobCards(pjobcardnos = [], client = null) {
   const nos = [...new Set((pjobcardnos || []).map((n) => String(n || "").trim()).filter(Boolean))];
@@ -241,18 +204,19 @@ export async function loadProcessPlanMapsByJobCards(pjobcardnos = [], client = n
   if (!nos.length) return result;
 
   const rows = await runQuery(
-    `SELECT p.pjobcardno, p.proccode, p.maccode, p.stage_no, p.status,
-            p.itemdcode AS rm_itemdcode, p.qty AS rm_qty,
+    `SELECT p.pjobcardno, p.proccode, p.maccode, p.stageno AS stage_no, p.status,
+            p.rmitemdcode AS rm_itemdcode, p.rmqty AS rm_qty,
             pr.procname AS process_name, m.macname AS machine_name
      FROM ${T.PLAN} p ${JOIN}
      WHERE p.pjobcardno = ANY($1::text[])
-     ORDER BY p.stage_no NULLS LAST, p.proccode, p.maccode`,
+     ORDER BY p.stageno NULLS LAST, p.proccode, p.maccode`,
     [nos],
     client
   );
 
+  const labeled = await withRmItemCodes(rows || []);
   const byJc = new Map();
-  for (const row of rows || []) {
+  for (const row of labeled) {
     const pjc = String(row.pjobcardno);
     if (!byJc.has(pjc)) byJc.set(pjc, []);
     byJc.get(pjc).push(row);
@@ -294,61 +258,54 @@ export async function listPlanRows(jcDocno, filters = {}) {
     where.push(`j.docno = $${params.length}`);
   }
 
-  const fromDate = toDate(filters?.from_date);
-  const toDateVal = toDate(filters?.to_date);
-  // Effective plan date = manpower mp_* if set, else system sys_*.
-  const effStart = `COALESCE(p.mp_start, p.sys_start)`;
-  if (fromDate) {
-    params.push(fromDate);
-    where.push(`${effStart} IS NOT NULL AND ${effStart}::date >= $${params.length}::date`);
-  }
-  if (toDateVal) {
-    params.push(toDateVal);
-    where.push(`${effStart} IS NOT NULL AND ${effStart}::date <= $${params.length}::date`);
-  }
-
+  // from_date / to_date filtered after live dates in listPlanningTableRows.
   const whereSql = where.length ? ` WHERE ${where.join(" AND ")}` : "";
-  const orderSql = `ORDER BY p.maccode NULLS LAST, ${effStart} ASC NULLS LAST, p.pjobcardno ASC, p.stage_no, p.proccode`;
+  const orderSql = `ORDER BY p.maccode NULLS LAST, p.seq ASC NULLS LAST, p.pjobcardno ASC, p.stageno, p.proccode`;
 
-  let rows = await runQuery(`${LIST_SQL}${whereSql} ${orderSql}`, params);
-
-  // One pass: fix stage dates for each JC (idempotent).
-  const done = new Set();
-  for (const r of rows || []) {
-    const pjc = String(r.pjobcardno || "").trim();
-    if (!pjc || done.has(pjc)) continue;
-    done.add(pjc);
-    await cascadePlanSysDates(
-      { pjobcardno: pjc, jobcarddt: r.jobcarddt, planqty: r.qty, itemdcode: r.itemdcode },
-      null
-    );
-  }
-  if (done.size) rows = await runQuery(`${LIST_SQL}${whereSql} ${orderSql}`, params);
-
+  // Pending → Planning only.
+  await runQuery(
+    `UPDATE ${T.PLAN} SET status = $1
+     WHERE LOWER(COALESCE(status, '')) = $2`,
+    [PROCESS_STATUS.PLANNING, PROCESS_STATUS.PENDING]
+  );
+  const rows = await runQuery(`${LIST_SQL}${whereSql} ${orderSql}`, params);
   return attachProcessPlan(rows);
 }
 
 /**
- * Same-machine queue reorder via mp_start / mp_end (date order = board order).
- * Permutes existing date windows onto the new drag order — no queue_no.
- * Same-day ties get +1 day so top/bottom order sticks. Running → Hold first.
+ * Board drag → POST /plan/reorder
+ *
+ * Body from FE: { maccode, ordered_docnos (open cards top→bottom), moved_docno }
+ *
+ * Happy path (normal drag):
+ *   Look at the card above and below the moved one.
+ *   Set moved.queue_seq = (above + below) / 2.
+ *   Neighbors are NOT updated. Example: 1,2,3,4 → drop between 2 and 3 → only that row becomes 2.5.
+ *
+ * Fallback (rare):
+ *   If mid cannot fit (same seq, bad/minus neighbor, etc.) → rewrite this open list as 1,2,3…
+ *
+ * Guards:
+ *   Complete in list → 400 (Complete stays at queue_seq 0)
+ *   Running always top — cannot move a Running row; Hold first
+ *   Other open cards may reorder freely below Running
  */
-export async function reorderMachinePlanQueue({ maccode, orderedDocnos = [], by = "System" } = {}) {
+export async function reorderMachinePlanQueue({
+  maccode,
+  orderedDocnos = [],
+  movedDocno = null,
+  by = "System",
+} = {}) {
   const mac = Number(maccode);
   const ids = [...new Set((orderedDocnos || []).map(Number).filter((n) => n > 0))];
-  if (!(mac > 0)) {
-    const err = new Error("maccode is required.");
-    err.statusCode = 400;
-    throw err;
-  }
-  if (ids.length < 2) {
-    const err = new Error("ordered_docnos needs at least 2 plan lines.");
+  if (!(mac > 0) || !ids.length) {
+    const err = new Error(!(mac > 0) ? "maccode is required." : "ordered_docnos required.");
     err.statusCode = 400;
     throw err;
   }
 
   const rows = await runQuery(
-    `SELECT docno, pjobcardno, maccode, status, mp_start, mp_end, sys_start, sys_end
+    `SELECT docno, maccode, status, seq AS queue_seq
      FROM ${T.PLAN}
      WHERE maccode = $1 AND docno = ANY($2::int[])`,
     [mac, ids]
@@ -359,61 +316,75 @@ export async function reorderMachinePlanQueue({ maccode, orderedDocnos = [], by 
     throw err;
   }
 
-  if (rows.some((r) => String(r.status || "").toLowerCase() === PROCESS_STATUS.RUNNING)) {
-    const err = new Error("Hold the Running job first, then reorder.");
+  const st = (r) => String(r.status || "").toLowerCase();
+  if (rows.some((r) => st(r) === PROCESS_STATUS.COMPLETE)) {
+    const err = new Error(BOARD_REORDER_MSG.complete);
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const now = new Date();
+  const user = userName(by);
+  const byId = new Map(rows.map((r) => [Number(r.docno), r]));
+
+  // Prefer FE moved_docno; if missing, find the first card whose order changed.
+  let moveId = Number(movedDocno) > 0 ? Number(movedDocno) : null;
+  if (!moveId || !byId.has(moveId)) {
+    const sorted = [...rows].sort(
+      (a, b) => Number(a.queue_seq) - Number(b.queue_seq) || Number(a.docno) - Number(b.docno)
+    );
+    moveId = ids.find((id, i) => Number(sorted[i]?.docno) !== id) || ids[0];
+  }
+
+  if (st(byId.get(moveId)) === PROCESS_STATUS.RUNNING) {
+    const err = new Error(BOARD_REORDER_MSG.running);
     err.statusCode = 409;
     throw err;
   }
 
-  const addDays = (ymd, n) => {
-    const d = new Date(`${ymd}T12:00:00`);
-    d.setDate(d.getDate() + n);
-    return d.toISOString().slice(0, 10);
-  };
-  // Effective window: mp_* if manpower planned, else sys_*.
-  const effStart = (r) => toDate(r.mp_start) || toDate(r.sys_start);
-  const effEnd = (r) => toDate(r.mp_end) || toDate(r.sys_end) || effStart(r);
-  const spanDays = (r) => {
-    const a = effStart(r);
-    const b = effEnd(r);
-    if (!a || !b || b < a) return 0;
-    return Math.round((new Date(`${b}T12:00:00`) - new Date(`${a}T12:00:00`)) / 86400000);
-  };
-
-  const windows = [...rows]
-    .sort((a, b) => {
-      const da = String(effStart(a) || "");
-      const db = String(effStart(b) || "");
-      if (da !== db) return da.localeCompare(db);
-      return Number(a.docno) - Number(b.docno);
-    })
-    .map((r) => ({
-      mp_start: effStart(r),
-      mp_end: effEnd(r),
-      span: spanDays(r),
-    }));
-
-  const now = new Date();
-  const user = userName(by);
-  const updated = [];
-  let prevStart = null;
-  for (let i = 0; i < ids.length; i += 1) {
-    const w = windows[i] || {};
-    let mp_start = w.mp_start || new Date().toISOString().slice(0, 10);
-    let mp_end = w.mp_end || mp_start;
-    const span = Number.isFinite(w.span) ? w.span : 0;
-    // Keep drag order when several cards share the same day.
-    if (prevStart && mp_start <= prevStart) {
-      mp_start = addDays(prevStart, 1);
-      mp_end = addDays(mp_start, span);
+  // Running must stay at the top of ordered_docnos (never below another open card).
+  const runningIds = ids.filter((id) => st(byId.get(id)) === PROCESS_STATUS.RUNNING);
+  if (runningIds.length) {
+    const prefix = ids.slice(0, runningIds.length);
+    if (runningIds.some((id, i) => prefix[i] !== id)) {
+      const err = new Error(BOARD_REORDER_MSG.runningMustTop);
+      err.statusCode = 409;
+      throw err;
     }
-    prevStart = mp_start;
+  }
+
+  const idx = ids.indexOf(moveId);
+  if (idx < 0) {
+    const err = new Error("moved_docno not in ordered_docnos.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const above = idx > 0 ? byId.get(ids[idx - 1])?.queue_seq : null;
+  const below = idx < ids.length - 1 ? byId.get(ids[idx + 1])?.queue_seq : null;
+  const newSeq = pickQueueSeq(above, below);
+
+  // Normal drag: one UPDATE.
+  if (newSeq != null && Number(newSeq) > 0) {
     const [row] = await runQuery(
       `UPDATE ${T.PLAN}
-       SET mp_start = $2::date, mp_end = $3::date, updated_by = $4, updated_at = $5
-       WHERE docno = $1 AND maccode = $6
-       RETURNING docno, pjobcardno, maccode, status, mp_start, mp_end`,
-      [ids[i], mp_start, mp_end, user, now, mac]
+       SET seq = $2::numeric, usere = $3, datee = $4
+       WHERE docno = $1 AND maccode = $5
+       RETURNING docno, pjobcardno, maccode, status, seq AS queue_seq, setupmin AS setup_min, runmin AS run_min`,
+      [moveId, newSeq, user, now, mac]
+    );
+    return row ? [row] : [];
+  }
+
+  // Fallback: clean 1,2,3… for this open ordered list.
+  const updated = [];
+  for (let i = 0; i < ids.length; i += 1) {
+    const [row] = await runQuery(
+      `UPDATE ${T.PLAN}
+       SET seq = $2::numeric, usere = $3, datee = $4
+       WHERE docno = $1 AND maccode = $5
+       RETURNING docno, pjobcardno, maccode, status, seq AS queue_seq, setupmin AS setup_min, runmin AS run_min`,
+      [ids[i], i + 1, user, now, mac]
     );
     if (row) updated.push(row);
   }
@@ -421,56 +392,100 @@ export async function reorderMachinePlanQueue({ maccode, orderedDocnos = [], by 
 }
 
 /**
- * First stage of this JC: pending → planning.
- * So Board can show Start on new job cards.
+ * Called when any JC on a machine becomes Complete.
+ *
+ *   Complete rows on that machine → queue_seq = 0
+ *   Remaining open rows           → 1, 2, 3… (Running first, then current order)
+ *
+ * Why: after Complete, fractions like 0.5 / 2.5 are no longer needed —
+ * reset so the next drag starts from a clean integer queue.
  */
+export async function renumberOpenQueueOnMachine(maccode, by = "System", client = null) {
+  const mac = Number(maccode);
+  if (!(mac > 0)) return [];
+
+  const user = userName(by);
+  const now = new Date();
+  const updated = [];
+
+  // Step 1: every Complete on this machine → 0
+  const doneRows = await runQuery(
+    `UPDATE ${T.PLAN}
+     SET seq = 0, usere = $2, datee = $3
+     WHERE maccode = $1 AND LOWER(COALESCE(status, '')) = $4
+       AND COALESCE(seq, -1) <> 0
+     RETURNING docno, seq AS queue_seq, status`,
+    [mac, user, now, PROCESS_STATUS.COMPLETE],
+    client
+  );
+  if (doneRows?.length) updated.push(...doneRows);
+
+  // Step 2: open rows → 1, 2, 3… (Running pinned top)
+  const rows = await runQuery(
+    `SELECT docno
+     FROM ${T.PLAN}
+     WHERE maccode = $1 AND LOWER(COALESCE(status, '')) <> $2
+     ORDER BY
+       CASE LOWER(COALESCE(status, '')) WHEN 'running' THEN 0 ELSE 1 END,
+       seq ASC NULLS LAST,
+       docno ASC`,
+    [mac, PROCESS_STATUS.COMPLETE],
+    client
+  );
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const [row] = await runQuery(
+      `UPDATE ${T.PLAN}
+       SET seq = $2::numeric, usere = $3, datee = $4
+       WHERE docno = $1 AND maccode = $5
+       RETURNING docno, seq AS queue_seq, status`,
+      [rows[i].docno, i + 1, user, now, mac],
+      client
+    );
+    if (row) updated.push(row);
+  }
+  return updated;
+}
+
+/** Promote any pending → planning (board never shows Pending as a startable state). */
 export async function ensureStage1Planning(pjobcardno, by = "System", client = null) {
   const pjc = String(pjobcardno || "").trim();
   if (!pjc) return;
 
   await runQuery(
-    `UPDATE ${T.PLAN} p
-     SET status = $2, updated_by = $3, updated_at = $4
-     WHERE p.pjobcardno = $1
-       AND LOWER(COALESCE(p.status, '')) = $5
-       AND (
-         p.stage_no = (
-           SELECT MIN(p2.stage_no) FROM ${T.PLAN} p2 WHERE p2.pjobcardno = p.pjobcardno
-         )
-         OR (
-           p.stage_no IS NULL
-           AND NOT EXISTS (
-             SELECT 1 FROM ${T.PLAN} p2
-             WHERE p2.pjobcardno = p.pjobcardno AND p2.stage_no IS NOT NULL
-           )
-         )
-       )`,
+    `UPDATE ${T.PLAN}
+     SET status = $2, usere = $3, datee = $4
+     WHERE pjobcardno = $1 AND LOWER(COALESCE(status, '')) = $5`,
     [pjc, PROCESS_STATUS.PLANNING, userName(by), new Date(), PROCESS_STATUS.PENDING],
     client
   );
 }
 
-/** When a stage is fully complete → next stage pending becomes planning. */
+/**
+ * Unlock next stage only (pending → planning). Does NOT auto-Complete later stages.
+ * Trigger: any line of stage N is Running / Hold / Complete.
+ * Dates / queue_seq unchanged — dates stay live on read.
+ */
 async function unlockNextStage(pjobcardno, doneStage, by, client = null) {
   const pjc = String(pjobcardno || "").trim();
   const stage = Number(doneStage);
   if (!pjc || !Number.isFinite(stage)) return;
 
-  // All lines of this stage must be complete.
   const sameStage = await runQuery(
-    `SELECT status FROM ${T.PLAN} WHERE pjobcardno = $1 AND stage_no = $2`,
+    `SELECT status FROM ${T.PLAN} WHERE pjobcardno = $1 AND stageno = $2`,
     [pjc, stage],
     client
   );
   if (!sameStage?.length) return;
-  const allDone = sameStage.every(
-    (r) => String(r.status || "").toLowerCase() === PROCESS_STATUS.COMPLETE
-  );
-  if (!allDone) return;
+  const unlocked = sameStage.some((r) => {
+    const s = String(r.status || "").toLowerCase();
+    return s === PROCESS_STATUS.RUNNING || s === PROCESS_STATUS.HOLD || s === PROCESS_STATUS.COMPLETE;
+  });
+  if (!unlocked) return;
 
   const [next] = await runQuery(
-    `SELECT MIN(stage_no)::int AS stage_no FROM ${T.PLAN}
-     WHERE pjobcardno = $1 AND stage_no > $2`,
+    `SELECT MIN(stageno)::int AS stage_no FROM ${T.PLAN}
+     WHERE pjobcardno = $1 AND stageno > $2`,
     [pjc, stage],
     client
   );
@@ -479,16 +494,16 @@ async function unlockNextStage(pjobcardno, doneStage, by, client = null) {
 
   await runQuery(
     `UPDATE ${T.PLAN}
-     SET status = $3, updated_by = $5, updated_at = $6
-     WHERE pjobcardno = $1 AND stage_no = $2 AND LOWER(COALESCE(status, '')) = $4`,
+     SET status = $3, usere = $5, datee = $6
+     WHERE pjobcardno = $1 AND stageno = $2 AND LOWER(COALESCE(status, '')) = $4`,
     [pjc, nextStage, PROCESS_STATUS.PLANNING, PROCESS_STATUS.PENDING, userName(by), new Date()],
     client
   );
 }
 
 /**
- * Upsert plan rows from Maintain Job Card (structure only).
- * Dates → cascadePlanSysDates at the end.
+ * Upsert prod_plan from Maintain Job Card process_plan.
+ * New lines get queue_seq = append on machine. Does not write sys_* (live on read).
  */
 export async function syncPlanFromJobCard(card, client = null, planStages = null) {
   const pjc = String(card?.pjobcardno || "").trim();
@@ -508,9 +523,11 @@ export async function syncPlanFromJobCard(card, client = null, planStages = null
   }
 
   const now = new Date();
-  const jcDate = toDate(card.jobcarddt);
   const stage1 = getFirstStageNo(plan);
   const rmQty = await rmQtyKgForCard(card);
+  const stages = parseProcessPlan(plan);
+  // Later stages often omit rm_items — reuse first wire on JC.
+  const jcRmDcode = stages.map((s) => rmCols(s.rm_items, null).itemdcode).find(Boolean) || null;
 
   const existing = await runQuery(
     `SELECT docno, proccode, maccode FROM ${T.PLAN} WHERE pjobcardno = $1`,
@@ -521,12 +538,20 @@ export async function syncPlanFromJobCard(card, client = null, planStages = null
     existing.map((row) => [`${row.proccode}:${Number(row.maccode) || 0}`, row])
   );
   const keepKeys = new Set();
+  const qty = Number(card.planqty ?? card.qty) || 0;
+  const allMacs = [
+    ...new Set(
+      stages.flatMap((s) => (s.machines || []).map((m) => Number(m.machine_id)).filter((n) => n > 0))
+    ),
+  ];
+  const rateMap = allMacs.length ? await ratesByMac(allMacs) : new Map();
 
-  for (const stage of parseProcessPlan(plan)) {
+  for (const stage of stages) {
     const proccode = Number(stage.process_id);
     const stageNo = Number.isFinite(Number(stage.stage_no)) ? Number(stage.stage_no) : stage1;
-    const status = stageNo === stage1 ? PROCESS_STATUS.PLANNING : PROCESS_STATUS.PENDING;
-    const { itemdcode: rmItemdcode, qty: rmLineQty } = rmCols(stage.rm_items, rmQty);
+    const status = PROCESS_STATUS.PLANNING;
+    const { itemdcode: stageRm, qty: rmLineQty } = rmCols(stage.rm_items, rmQty);
+    const rmItemdcode = stageRm || jcRmDcode;
     const machineIds = (stage.machines || []).length
       ? stage.machines.map((m) => Number(m.machine_id) || null)
       : [null];
@@ -535,23 +560,41 @@ export async function syncPlanFromJobCard(card, client = null, planStages = null
       const key = `${proccode}:${maccode || 0}`;
       keepKeys.add(key);
       const old = existingByKey.get(key);
+      const mins =
+        maccode > 0
+          ? calcMachineSetupRunMins(rateMap.get(Number(maccode)), qty)
+          : { setup_min: null, run_min: null };
 
       if (old) {
-        // Keep status / act_* / mp_* — only structure + RM.
+        // Keep status / act_* — refresh structure, RM, machine mins.
         await runQuery(
           `UPDATE ${T.PLAN}
-           SET stage_no = $2, itemdcode = $3, qty = $4, updated_by = $5, updated_at = $6
+           SET stageno = $2, rmitemdcode = $3, rmqty = $4,
+               setupmin = $5, runmin = $6, usere = $7, datee = $8
            WHERE docno = $1`,
-          [old.docno, stageNo, rmItemdcode, rmLineQty, "System", now],
+          [old.docno, stageNo, rmItemdcode, rmLineQty, mins.setup_min, mins.run_min, "System", now],
           client
         );
       } else {
+        const seq = await nextQueueSeq(runQuery, T.PLAN, maccode, client);
         await runQuery(
           `INSERT INTO ${T.PLAN}
-             (pjobcardno, proccode, maccode, stage_no, status, itemdcode, qty,
-              sys_start, sys_end, created_by, created_at, updated_by, updated_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8,'System',$9,'System',$9)`,
-          [pjc, proccode, maccode, stageNo, status, rmItemdcode, rmLineQty, jcDate, now],
+             (pjobcardno, proccode, maccode, stageno, status, rmitemdcode, rmqty,
+              seq, setupmin, runmin, userc, datec, usere, datee)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'System',$11,'System',$11)`,
+          [
+            pjc,
+            proccode,
+            maccode,
+            stageNo,
+            status,
+            rmItemdcode,
+            rmLineQty,
+            seq,
+            mins.setup_min,
+            mins.run_min,
+            now,
+          ],
           client
         );
       }
@@ -565,8 +608,7 @@ export async function syncPlanFromJobCard(card, client = null, planStages = null
     }
   }
 
-  // Stage 1 = JC date; next stage = day after previous end.
-  await cascadePlanSysDates(card, client);
+  await ensurePlanQueueSeq(pjc, client);
 }
 
 /** Super-admin can set machine status from JC screen. */
@@ -591,14 +633,14 @@ export async function applyPlanStatusOverrides(pjobcardno, statusMap, client = n
     if (nextStatus === String(row.status || "").toLowerCase()) continue;
 
     // Cast $2 as text everywhere — status is VARCHAR; bare $2 = 'running' deduces text vs varchar (42P08).
-    // Separate $3/$5 for act_* (timestamptz) vs updated_at (timestamp).
+    // Separate $3/$5 for actstart/actend (timestamptz) vs datee.
     await runQuery(
       `UPDATE ${T.PLAN}
        SET status = $2::text,
-           act_start = CASE WHEN $2::text = 'running' AND act_start IS NULL THEN $3::timestamptz ELSE act_start END,
-           act_end   = CASE WHEN $2::text = 'complete' AND act_end IS NULL THEN $3::timestamptz ELSE act_end END,
-           updated_by = $4,
-           updated_at = $5
+           actstart = CASE WHEN $2::text = 'running' AND actstart IS NULL THEN $3::timestamptz ELSE actstart END,
+           actend   = CASE WHEN $2::text = 'complete' AND actend IS NULL THEN $3::timestamptz ELSE actend END,
+           usere = $4,
+           datee = $5
        WHERE docno = $1`,
       [row.docno, nextStatus, now, user, now],
       client
@@ -606,11 +648,61 @@ export async function applyPlanStatusOverrides(pjobcardno, statusMap, client = n
   }
 }
 
+/** Roll plan line statuses → prod_jc.status + status_code. */
+export async function syncJobCardStatusFromPlans(pjobcardno, client = null, by = "System") {
+  const pjc = String(pjobcardno || "").trim();
+  if (!pjc) return null;
+
+  const [card] = await runQuery(
+    `SELECT docno, status, status_code FROM ${T.JC} WHERE pjobcardno = $1 AND is_deleted = false`,
+    [pjc],
+    client
+  );
+  if (!card?.docno) return null;
+
+  const rows = await runQuery(`SELECT status FROM ${T.PLAN} WHERE pjobcardno = $1`, [pjc], client);
+  const rolled = rollupJcStatusFromPlanStatuses((rows || []).map((r) => r.status));
+  if (
+    String(card.status || "") === rolled.status &&
+    Number(card.status_code) === Number(rolled.status_code)
+  ) {
+    return rolled;
+  }
+
+  await updateJobCard(
+    card.docno,
+    {
+      status: rolled.status,
+      status_code: rolled.status_code,
+      updated_by: userName(by),
+      updated_at: new Date(),
+    },
+    client
+  );
+  return rolled;
+}
+
+/** Hold on JC → every plan line hold, then rollup main JC. */
+export async function holdAllPlanLines(pjobcardno, client = null, by = "System") {
+  const pjc = String(pjobcardno || "").trim();
+  if (!pjc) return;
+  const user = userName(by);
+  await runQuery(
+    `UPDATE ${T.PLAN}
+     SET status = $2::text, usere = $3, datee = $4
+     WHERE pjobcardno = $1 AND LOWER(COALESCE(status, '')) <> $2`,
+    [pjc, PROCESS_STATUS.HOLD, user, new Date()],
+    client
+  );
+  await syncJobCardStatusFromPlans(pjc, client, user);
+}
+
 /**
  * Called from JC create + update.
  * 1) sync plan rows
  * 2) apply any SA status picks (often all "pending" from UI)
- * 3) force stage-1 back to planning
+ * 3) any pending → planning (no Pending on board)
+ * 4) roll main JC status from plan lines
  */
 export async function saveJobCardPlan(card, { client = null, planStages = null, statusOverrides = null, by = "System" } = {}) {
   const pjc = String(card?.pjobcardno || "").trim();
@@ -620,6 +712,7 @@ export async function saveJobCardPlan(card, { client = null, planStages = null, 
   await syncPlanFromJobCard(card, client, planStages);
   await applyPlanStatusOverrides(pjc, statusOverrides, client, user);
   await ensureStage1Planning(pjc, user, client);
+  await syncJobCardStatusFromPlans(pjc, client, user);
 }
 
 export async function findPlanLine(docno) {
@@ -631,7 +724,17 @@ export async function findPlanLine(docno) {
   return withPlan;
 }
 
-/** Board: update dates / status / machine. */
+/**
+ * Board / table: patch status, machine, or manpower dates (mp_*).
+ *
+ * Stage gates (same as FE board.js):
+ *   Start (→ running): previous stage Running | Hold | Complete.
+ *   Complete: every previous-stage line must be Complete (Hold blocks).
+ *   Completing does NOT auto-complete later stages — only unlockNextStage → planning.
+ *
+ * Machine change → new append queue_seq on target machine.
+ * sys_* never written here.
+ */
 export async function updatePlanLine(docno, patch = {}) {
   const line = await findPlanLine(docno);
   if (!line) return null;
@@ -646,58 +749,128 @@ export async function updatePlanLine(docno, patch = {}) {
       err.statusCode = 400;
       throw err;
     }
-    // Start only from Planning or Hold.
-    if (
-      next === PROCESS_STATUS.RUNNING &&
-      oldStatus !== PROCESS_STATUS.PLANNING &&
-      oldStatus !== PROCESS_STATUS.HOLD
-    ) {
-      const err = new Error("Start only when status is Planning (or Hold to resume).");
-      err.statusCode = 400;
-      throw err;
+    // Start gate — parallel OK once previous is Running/Hold/Complete.
+    if (next === PROCESS_STATUS.RUNNING) {
+      if (oldStatus !== PROCESS_STATUS.PLANNING && oldStatus !== PROCESS_STATUS.HOLD) {
+        const err = new Error("Start only when status is Planning (or Hold to resume).");
+        err.statusCode = 400;
+        throw err;
+      }
+      const stageNo = Number(line.stage_no);
+      if (Number.isFinite(stageNo) && stageNo > 1) {
+        const prevRows = await runQuery(
+          `SELECT stageno AS stage_no, status
+           FROM ${T.PLAN}
+           WHERE pjobcardno = $1 AND stageno = $2
+           ORDER BY docno LIMIT 1`,
+          [String(line.pjobcardno), stageNo - 1]
+        );
+        const gate = canStart(
+          { stage_no: stageNo, status: oldStatus },
+          prevRows?.[0] || { stage_no: stageNo - 1, status: PROCESS_STATUS.PENDING }
+        );
+        if (!gate.ok) {
+          const err = new Error(gate.reason || "Cannot start — previous stage not ready.");
+          err.statusCode = 400;
+          throw err;
+        }
+      }
+    }
+    // Complete gate (Rule 4A) — previous must be Complete, not Hold/Running.
+    if (next === PROCESS_STATUS.COMPLETE) {
+      const stageNo = Number(line.stage_no);
+      if (Number.isFinite(stageNo) && stageNo > 1) {
+        const prevRows = await runQuery(
+          `SELECT stageno AS stage_no, status
+           FROM ${T.PLAN}
+           WHERE pjobcardno = $1 AND stageno = $2
+           ORDER BY docno`,
+          [String(line.pjobcardno), stageNo - 1]
+        );
+        const gate = canComplete(
+          { stage_no: stageNo, status: oldStatus },
+          prevRows?.[0] || null,
+          prevRows
+        );
+        if (!gate.ok) {
+          const err = new Error(gate.reason || "Cannot complete — previous stage not Complete.");
+          err.statusCode = 400;
+          throw err;
+        }
+      }
+      await assertCompleteQtyWithinTolerance(line);
     }
     status = next;
   }
 
   let maccode = line.maccode;
+  let queueSeq =
+    line.queue_seq == null || line.queue_seq === "" ? null : Number(line.queue_seq);
+  if (!Number.isFinite(queueSeq)) queueSeq = null;
   if (patch.maccode !== undefined) {
     if (patch.maccode === null || patch.maccode === "") maccode = null;
     else if (Number(patch.maccode) > 0) maccode = Number(patch.maccode);
+    // Moving machine → land at end of that machine's queue.
+    if (Number(maccode) !== Number(line.maccode)) {
+      queueSeq = await nextQueueSeq(runQuery, T.PLAN, maccode);
+    }
   }
 
-  const mpStart = patch.mp_start !== undefined ? toDate(patch.mp_start) : line.mp_start;
-  const mpEnd = patch.mp_end !== undefined ? toDate(patch.mp_end) : line.mp_end;
   const now = new Date();
   const user = userName(patch.updated_by || patch.by);
   const setActStart = status === PROCESS_STATUS.RUNNING && !line.act_start ? now : null;
   const setActEnd = status === PROCESS_STATUS.COMPLETE && !line.act_end ? now : null;
 
+  /** Machine final → store setup_min / run_min from cavity · cycle · setup.
+   *  Extend hours go through prod_plan_log approve flow — not here. */
+  let setupMin = line.setup_min != null ? Number(line.setup_min) : null;
+  let runMin = line.run_min != null ? Number(line.run_min) : null;
+  const macChanged = Number(maccode) !== Number(line.maccode);
+
+  if (maccode > 0 && (macChanged || setupMin == null || runMin == null)) {
+    const rates = await ratesByMac([Number(maccode)]);
+    const mins = calcMachineSetupRunMins(rates.get(Number(maccode)), Number(line.qty) || 0);
+    setupMin = mins.setup_min;
+    runMin = mins.run_min;
+  }
+  if (!(maccode > 0)) {
+    setupMin = null;
+    runMin = null;
+  }
+
   const [updated] = await runQuery(
     `UPDATE ${T.PLAN}
-     SET mp_start = $2,
-         mp_end = $3,
-         status = $4,
-         maccode = $5,
-         act_start = COALESCE($6, act_start),
-         act_end = COALESCE($7, act_end),
-         updated_by = $8,
-         updated_at = $9
+     SET status = $2,
+         maccode = $3,
+         seq = COALESCE($4, seq),
+         actstart = COALESCE($5, actstart),
+         actend = COALESCE($6, actend),
+         setupmin = $7,
+         runmin = $8,
+         usere = $9,
+         datee = $10
      WHERE docno = $1
-     RETURNING docno, pjobcardno, proccode, maccode, stage_no, status,
-       itemdcode AS rm_itemdcode, qty AS rm_qty,
-       sys_start, sys_end, act_start, act_end, mp_start, mp_end,
-       created_by, created_at, updated_by, updated_at`,
-    [Number(docno), mpStart, mpEnd, status, maccode, setActStart, setActEnd, user, now]
+     RETURNING ${planCols()}`,
+    [Number(docno), status, maccode, queueSeq, setActStart, setActEnd, setupMin, runMin, user, now]
   );
 
-  // Completing a stage may unlock the next stage.
-  if (updated && status === PROCESS_STATUS.COMPLETE && oldStatus !== PROCESS_STATUS.COMPLETE) {
+  if (
+    updated &&
+    (status === PROCESS_STATUS.RUNNING ||
+      status === PROCESS_STATUS.HOLD ||
+      status === PROCESS_STATUS.COMPLETE) &&
+    oldStatus !== status
+  ) {
     await unlockNextStage(updated.pjobcardno, updated.stage_no, user);
   }
 
-  // Hold from Running → production entry (one step log).
-  if (updated && status === PROCESS_STATUS.HOLD && oldStatus === PROCESS_STATUS.RUNNING) {
-    await createEntryOnHold(updated, user);
+  // Same machine: Complete → 0, remaining open → 1,2,3…
+  if (updated && status === PROCESS_STATUS.COMPLETE && oldStatus !== PROCESS_STATUS.COMPLETE && Number(updated.maccode) > 0) {
+    await renumberOpenQueueOnMachine(updated.maccode, user);
+  }
+
+  if (updated?.pjobcardno) {
+    await syncJobCardStatusFromPlans(updated.pjobcardno, null, user);
   }
 
   return updated || null;
@@ -717,7 +890,7 @@ export async function deletePlanLine(docno, by = "System") {
 
   const deletedStage = Number(line.stage_no);
   const siblings = await runQuery(
-    `SELECT stage_no FROM ${T.PLAN} WHERE pjobcardno = $1 AND docno <> $2`,
+    `SELECT stageno AS stage_no FROM ${T.PLAN} WHERE pjobcardno = $1 AND docno <> $2`,
     [String(line.pjobcardno), Number(docno)]
   );
   const earlier = (siblings || [])
@@ -731,11 +904,30 @@ export async function deletePlanLine(docno, by = "System") {
   if (status === PROCESS_STATUS.COMPLETE && prevStage != null) {
     await runQuery(
       `UPDATE ${T.PLAN}
-       SET status = $2, act_end = NULL, updated_by = $4, updated_at = $5
-       WHERE pjobcardno = $1 AND stage_no = $3`,
+       SET status = $2, actend = NULL, usere = $4, datee = $5
+       WHERE pjobcardno = $1 AND stageno = $3`,
       [String(line.pjobcardno), PROCESS_STATUS.PLANNING, prevStage, userName(by), new Date()]
     );
   }
 
+  await syncJobCardStatusFromPlans(line.pjobcardno, null, by);
+
   return { ...line, reopened_stage: prevStage };
+}
+
+/** Backfill setup_min / run_min for legacy rows (machine already set). */
+export async function persistSetupRunMins(patches = []) {
+  for (const p of patches || []) {
+    const docno = Number(p?.docno);
+    if (!(docno > 0)) continue;
+    const setup = p.setup_min == null ? null : Number(p.setup_min);
+    const run = p.run_min == null ? null : Number(p.run_min);
+    if (setup == null && run == null) continue;
+    await runQuery(
+      `UPDATE ${T.PLAN}
+       SET setupmin = $2, runmin = $3
+       WHERE docno = $1 AND (setupmin IS NULL OR runmin IS NULL)`,
+      [docno, setup, run]
+    );
+  }
 }

@@ -251,6 +251,11 @@ export const COIL_DETAIL_FIELDS = [
     label: "Bill Date",
     get: (c) => formatHumanDate(c.bill_dt) || null,
   },
+  {
+    key: "reason",
+    label: "Reason",
+    get: (c) => String(c?.report_reason || "").trim() || null,
+  },
   // { key: "qc_id", label: "QC ID", get: (c) => (c.qc_uid != null ? `QC-${c.qc_uid}` : null) },
   // { key: "qc_status", label: "QC Status", get: (c) => c.qc_check_status },
   // { key: "status", label: "Status", get: (c) => c.status },
@@ -310,7 +315,11 @@ export const QC_SUMMARY_FIELDS = [
   //   label: "Updated At",
   //   get: (check) => formatHumanDateTime(check?.updated_at),
   // },
-  { key: "failure_reason", label: "Failure Reason", get: (check) => check?.failure_reason || null },
+  {
+    key: "failure_reason",
+    label: "Failure Reason",
+    get: (check) => String(check?.failure_reason || "").trim() || null,
+  },
   { key: "remarks", label: "Remarks", get: (check) => check?.remarks || null },
 ];
 

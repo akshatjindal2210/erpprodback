@@ -1,6 +1,37 @@
 import dbQuery from "../../../../../config/db/db.js";
+import { MST_TABLES } from "../../../../../config/db/dbTables.js";
 import { DASHBOARD_CONFIG_TABLE } from "../../../lib/config/tables/dashboard/dashboardConfig.table.js";
-import { buildDashboardDocument, normalizeUserIds, parseDashboardDocument } from "../../../lib/utils/schema/dashboardJsonSchema.js";
+import { buildDashboardDocument, normalizeAttributeIds, normalizeUserIds, parseDashboardDocument, resolveDashboardAudienceScope } from "../../../lib/utils/schema/dashboardJsonSchema.js";
+
+/** Keep user attribute_ids order (last = default winner). Dedupes only. */
+function normalizeIdsPreserveOrder(ids = []) {
+  if (!Array.isArray(ids)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const value of ids) {
+    const n = Number(value);
+    if (!Number.isInteger(n) || n <= 0 || seen.has(n)) continue;
+    seen.add(n);
+    out.push(n);
+  }
+  return out;
+}
+
+async function getUserAttributeIds(userId) {
+  const uid = Number(userId);
+  if (!Number.isInteger(uid) || uid <= 0) return [];
+  const [row] = await dbQuery(
+    `SELECT attribute_ids FROM ${MST_TABLES.USERS} WHERE id = $1 AND is_deleted = false`,
+    [uid],
+  );
+  return normalizeIdsPreserveOrder(row?.attribute_ids || []);
+}
+
+function userMatchesAttributeTargets(userAttributeIds = [], targetAttributeIds = []) {
+  if (!userAttributeIds.length || !targetAttributeIds.length) return false;
+  const set = new Set(targetAttributeIds);
+  return userAttributeIds.some((id) => set.has(id));
+}
 
 export async function listDashboardConfigs(appKey, pageKey, { includeDraft = true } = {}) {  
   const rows = await dbQuery(
@@ -50,13 +81,18 @@ export async function listAllPublishedDashboards(appKey, pageKey, { publishedOnl
     if (publishedOnly && meta?.published !== true) continue;
 
     const dashboardKey = String(meta?.dashboardKey || "default").trim().toLowerCase() || "default";
+    const targetUserIds = normalizeUserIds(meta?.targetUserIds || []);
+    const targetAttributeIds = normalizeAttributeIds(meta?.targetAttributeIds || []);
     dashboards.push({
       dashboardKey,
       dashboardName: String(meta?.dashboardName || dashboardKey).trim() || dashboardKey,
-      scope: String(meta?.scope || "global"),
-      targetUserIds: normalizeUserIds(meta?.targetUserIds || []),
+      scope: String(meta?.scope || resolveDashboardAudienceScope(targetUserIds, targetAttributeIds) || "global"),
+      targetUserIds,
       defaultForUserIds: normalizeUserIds(meta?.defaultForUserIds || []),
-      targetUserCount: normalizeUserIds(meta?.targetUserIds || []).length,
+      targetAttributeIds,
+      defaultForAttributeIds: normalizeAttributeIds(meta?.defaultForAttributeIds || []),
+      targetUserCount: targetUserIds.length,
+      targetAttributeCount: targetAttributeIds.length,
       updatedAt: row.updated_at || null,
     });
   }
@@ -73,6 +109,7 @@ export async function listAllPublishedDashboards(appKey, pageKey, { publishedOnl
 export async function listUserAccessibleDashboards(appKey, pageKey, userId, { publishedOnly = true } = {}) {
   const numericUserId = Number(userId);
   if (!Number.isInteger(numericUserId) || numericUserId <= 0) return [];
+  const userAttributeIds = await getUserAttributeIds(numericUserId);
   const rows = await listDashboardConfigs(appKey, pageKey, { includeDraft: !publishedOnly });
   const clones = [];
   let globalDefault = null;
@@ -82,9 +119,11 @@ export async function listUserAccessibleDashboards(appKey, pageKey, userId, { pu
     if (publishedOnly && meta?.published !== true) continue;
 
     const dashboardKey = String(meta?.dashboardKey || "default");
-    const scope = String(meta?.scope || "global");
     const targetUserIds = normalizeUserIds(meta?.targetUserIds || []);
+    const targetAttributeIds = normalizeAttributeIds(meta?.targetAttributeIds || []);
     const defaultForUserIds = normalizeUserIds(meta?.defaultForUserIds || []);
+    const defaultForAttributeIds = normalizeAttributeIds(meta?.defaultForAttributeIds || []);
+    const scope = String(meta?.scope || resolveDashboardAudienceScope(targetUserIds, targetAttributeIds) || "global");
 
     if (dashboardKey === "default" && scope === "global") {
       globalDefault = {
@@ -93,23 +132,36 @@ export async function listUserAccessibleDashboards(appKey, pageKey, userId, { pu
         scope,
         targetUserIds: [],
         defaultForUserIds,
+        targetAttributeIds: [],
+        defaultForAttributeIds,
         targetUserCount: 0,
+        targetAttributeCount: 0,
         updatedAt: row.updated_at || null,
       };
       continue;
     }
 
-    if (scope === "users" && targetUserIds.includes(numericUserId)) {
-      clones.push({
-        dashboardKey,
-        dashboardName: String(meta?.dashboardName || dashboardKey).trim() || dashboardKey,
-        scope,
-        targetUserIds,
-        defaultForUserIds,
-        targetUserCount: targetUserIds.length,
-        updatedAt: row.updated_at || null,
-      });
-    }
+    if (scope === "global") continue;
+
+    const byUser = targetUserIds.includes(numericUserId);
+    const byAttribute = userMatchesAttributeTargets(userAttributeIds, targetAttributeIds);
+    if (!byUser && !byAttribute) continue;
+
+    clones.push({
+      dashboardKey,
+      dashboardName: String(meta?.dashboardName || dashboardKey).trim() || dashboardKey,
+      scope,
+      targetUserIds,
+      defaultForUserIds,
+      targetAttributeIds,
+      defaultForAttributeIds,
+      targetUserCount: targetUserIds.length,
+      targetAttributeCount: targetAttributeIds.length,
+      updatedAt: row.updated_at || null,
+      matchedByUser: byUser,
+      matchedByAttribute: byAttribute,
+      userAttributeIds,
+    });
   }
 
   // Assigned clone dashboards replace the app global default for that user.
@@ -121,16 +173,29 @@ export function resolveUserDefaultDashboardKey(accessible = [], userId) {
   const numericUserId = Number(userId);
   if (!accessible.length) return "default";
 
-  const markedDefault = accessible.find((item) =>
+  // 1) Person-specific default wins
+  const markedUserDefault = accessible.find((item) =>
     (item.defaultForUserIds || []).includes(numericUserId),
   );
-  if (markedDefault) return markedDefault.dashboardKey;
+  if (markedUserDefault) return markedUserDefault.dashboardKey;
+
+  // 2) Attribute default — last matching attribute on the user
+  const userAttributeIds = normalizeIdsPreserveOrder(accessible[0]?.userAttributeIds || []);
+  if (userAttributeIds.length) {
+    for (let i = userAttributeIds.length - 1; i >= 0; i -= 1) {
+      const attrId = userAttributeIds[i];
+      const markedAttrDefault = accessible.find((item) =>
+        (item.defaultForAttributeIds || []).includes(attrId),
+      );
+      if (markedAttrDefault) return markedAttrDefault.dashboardKey;
+    }
+  }
 
   if (accessible.length === 1) return accessible[0].dashboardKey;
 
   const sorted = [...accessible].sort((rowA, rowB) => {
-    const sizeA = Number(rowA?.targetUserCount) || 0;
-    const sizeB = Number(rowB?.targetUserCount) || 0;
+    const sizeA = (Number(rowA?.targetUserCount) || 0) + (Number(rowA?.targetAttributeCount) || 0);
+    const sizeB = (Number(rowB?.targetUserCount) || 0) + (Number(rowB?.targetAttributeCount) || 0);
     if (sizeA !== sizeB) return sizeA - sizeB;
     const timeA = new Date(rowA.updatedAt || 0).getTime();
     const timeB = new Date(rowB.updatedAt || 0).getTime();
@@ -168,6 +233,50 @@ export async function clearDefaultForUsersFromOtherDashboards(appKey, pageKey, k
       scope: meta.scope || "global",
       targetUserIds: meta.targetUserIds || [],
       defaultForUserIds: nextDefaults,
+      targetAttributeIds: meta.targetAttributeIds || [],
+      defaultForAttributeIds: meta.defaultForAttributeIds || [],
+      widgets,
+      actorId,
+      isPublished: meta.published !== false,
+      isActive: meta.active !== false,
+      version: doc.version || 1,
+      pageModule: meta.pageModule || null,
+    });
+    await dbQuery(
+      `UPDATE ${DASHBOARD_CONFIG_TABLE}
+          SET dashboard_json = $1,
+              updated_at = CURRENT_TIMESTAMP
+        WHERE id = $2`,
+      [payload, row.id],
+    );
+  }
+}
+
+export async function clearDefaultForAttributesFromOtherDashboards(appKey, pageKey, keepDashboardKey, attributeIds = [], actorId = null) {
+  const normalizedKeepKey = String(keepDashboardKey || "default").trim().toLowerCase() || "default";
+  const normalizedAttrIds = normalizeAttributeIds(attributeIds);
+  if (!normalizedAttrIds.length) return;
+
+  const rows = await listDashboardConfigs(appKey, pageKey, { includeDraft: true });
+  for (const row of rows) {
+    const { doc, meta, widgets } = parseDashboardDocument(row?.dashboard_json);
+    const dashboardKey = String(meta?.dashboardKey || "default");
+    if (dashboardKey === normalizedKeepKey) continue;
+
+    const existingDefaults = normalizeAttributeIds(meta?.defaultForAttributeIds || []);
+    const nextDefaults = existingDefaults.filter((id) => !normalizedAttrIds.includes(id));
+    if (nextDefaults.length === existingDefaults.length) continue;
+
+    const payload = buildDashboardDocument({
+      appKey: meta.appKey || appKey,
+      pageKey: meta.pageKey || pageKey,
+      dashboardKey,
+      dashboardName: meta.dashboardName || dashboardKey,
+      scope: meta.scope || "global",
+      targetUserIds: meta.targetUserIds || [],
+      defaultForUserIds: meta.defaultForUserIds || [],
+      targetAttributeIds: meta.targetAttributeIds || [],
+      defaultForAttributeIds: nextDefaults,
       widgets,
       actorId,
       isPublished: meta.published !== false,
@@ -192,15 +301,21 @@ export async function upsertDashboardConfig({
   dashboardName,
   scope = "global",
   targetUserIds = [],
+  targetAttributeIds = [],
   dashboardJson,
   actorId = null,
   isPublished = true,
   pageModule = null,
   defaultForUserIds = undefined,
+  defaultForAttributeIds = undefined,
 }) {
   const normalizedDashboardKey = String(dashboardKey || "default").trim().toLowerCase() || "default";
-  const normalizedScope = scope === "users" ? "users" : "global";
-  const normalizedTargetUsers = normalizedScope === "users" ? normalizeUserIds(targetUserIds) : [];
+  const normalizedTargetUsers = normalizeUserIds(targetUserIds);
+  const normalizedTargetAttrs = normalizeAttributeIds(targetAttributeIds);
+  const normalizedScope =
+    String(scope || "").toLowerCase() === "global" && !normalizedTargetUsers.length && !normalizedTargetAttrs.length
+      ? "global"
+      : resolveDashboardAudienceScope(normalizedTargetUsers, normalizedTargetAttrs);
   const incoming = parseDashboardDocument(dashboardJson);
   const rows = await listDashboardConfigs(appKey, pageKey, { includeDraft: true });
   const existing = rows.find((row) => {
@@ -216,6 +331,10 @@ export async function upsertDashboardConfig({
     defaultForUserIds !== undefined
       ? normalizeUserIds(defaultForUserIds)
       : normalizeUserIds(existingMeta?.defaultForUserIds || []);
+  const resolvedDefaultForAttributeIds =
+    defaultForAttributeIds !== undefined
+      ? normalizeAttributeIds(defaultForAttributeIds)
+      : normalizeAttributeIds(existingMeta?.defaultForAttributeIds || []);
 
   const existingDoc = existing ? parseDashboardDocument(existing.dashboard_json).doc : {};
   const incomingLayoutPx = Array.isArray(incoming.doc?.layout_px) ? incoming.doc.layout_px : [];
@@ -254,6 +373,8 @@ export async function upsertDashboardConfig({
       scope: normalizedScope,
       targetUserIds: normalizedTargetUsers,
       defaultForUserIds: resolvedDefaultForUserIds,
+      targetAttributeIds: normalizedTargetAttrs,
+      defaultForAttributeIds: resolvedDefaultForAttributeIds,
       widgets: incoming.widgets,
       actorId,
       isPublished,
@@ -343,6 +464,8 @@ export async function deactivateDashboardByKey(appKey, pageKey, dashboardKey, ac
     scope: meta.scope || "global",
     targetUserIds: meta.targetUserIds || [],
     defaultForUserIds: meta.defaultForUserIds || [],
+    targetAttributeIds: meta.targetAttributeIds || [],
+    defaultForAttributeIds: meta.defaultForAttributeIds || [],
     widgets,
     actorId,
     isPublished: meta.published !== false,

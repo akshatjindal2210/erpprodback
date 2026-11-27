@@ -554,11 +554,11 @@ const ClTask = {
         title, description, sop_description, task_type, recurrence_type,
         recurrence_weekdays, recurrence_month_dates, recurrence_year_dates,
         weightage, verification_user_id, department_id, designation_id, person_id,
-        assignee_person_ids,
+        assignee_person_ids, assignee_attribute_ids,
         due_time, day_offset, include_sunday, next_occurrence, approved,
         created_by, created_by_name, approved_by, approved_at,
         form_schema, verification_required, scoring_enabled, sop_required
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         data.title,
         data.description || null,
@@ -575,6 +575,9 @@ const ClTask = {
         data.person_id || null,
         data.assignee_person_ids?.length
           ? JSON.stringify(data.assignee_person_ids.map(Number))
+          : null,
+        data.assignee_attribute_ids?.length
+          ? JSON.stringify(data.assignee_attribute_ids.map(Number))
           : null,
         data.due_time != null && data.due_time !== "" ? data.due_time : null,
         Number.isFinite(Number(data.day_offset)) ? Math.max(0, Math.min(14, Math.floor(Number(data.day_offset)))) : 0,
@@ -619,6 +622,7 @@ const ClTask = {
         designation_id = ?,
         person_id = ?,
         assignee_person_ids = ?,
+        assignee_attribute_ids = ?,
         due_time = ?,
         day_offset = ?,
         include_sunday = ?,
@@ -646,6 +650,9 @@ const ClTask = {
         data.person_id || null,
         data.assignee_person_ids?.length
           ? JSON.stringify(data.assignee_person_ids.map(Number))
+          : null,
+        data.assignee_attribute_ids?.length
+          ? JSON.stringify(data.assignee_attribute_ids.map(Number))
           : null,
         data.due_time != null && data.due_time !== "" ? data.due_time : null,
         Number.isFinite(Number(data.day_offset)) ? Math.max(0, Math.min(14, Math.floor(Number(data.day_offset)))) : 0,

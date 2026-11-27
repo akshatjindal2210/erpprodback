@@ -79,6 +79,7 @@ const COIL_HELPER_CALLER_MODULES = [
   "rm_coil_download_logs",
   "rm_inventory_report",
   "rm_inventory_audit",
+  "boxes", // IMS Box Finder → JC heat / vendor + Print QC
 ];
 
 function coilHelperCallerAllowed(mod, act) {

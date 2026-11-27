@@ -10,7 +10,9 @@
  *   cycles  = ceil(qty / cavity)
  *   run     = cycles × duration
  *   total   = setup + run
- *   shifts  = ceil(total / SHIFT_HOURS)  ← SHIFT_HOURS in jobCard.config.js (default 8)
+ *   shifts  = ceil(total_hours / ((day_min/60) × plan_pct/100))
+ *             = calendar days of capacity when no manpower
+ *             day_min default 600 (10h), plan_pct default 80 → e.g. 8h/day
  *
  * Multiple Job Card (multi_jc) — see MULTI_JC_SPLIT_TIME in jobCard.config.js:
  *   false = machine-wise (default): each machine = full qty (current)
@@ -21,9 +23,32 @@ import { MULTI_JC_SPLIT_TIME, SHIFT_HOURS } from "./jobCard.config.js";
 import { buildAvailableCoilsForIssue } from "../../../rmstore/modules/issue-request/utils/stock/issueRequestCoilReserve.js";
 
 export { SHIFT_HOURS };
-const SHIFT_SECONDS = SHIFT_HOURS * 3600;
 
-const toShifts = (seconds) => (seconds > 0 ? Math.ceil(seconds / SHIFT_SECONDS) : 0);
+/** Blank machine day_min → 600 min/day (10h). Used with plan_pct for system suggest span. */
+export const DEFAULT_DAY_MIN = 600;
+export const DEFAULT_PLAN_PCT = 80;
+
+/**
+ * Effective planned hours per calendar day:
+ *   (day_min/60, default 10h) × plan_pct/100 (default 80%)
+ * Example: 600 min × 80% = 8h/day → 100h job ≈ 13 days (ceil).
+ */
+export function effectivePlanDayHours(mac = {}) {
+  const rawMin = Number(mac?.day_min);
+  const dayHrs = (Number.isFinite(rawMin) && rawMin > 0 ? rawMin : DEFAULT_DAY_MIN) / 60;
+  let pct = Number(mac?.plan_pct);
+  if (!Number.isFinite(pct) || pct <= 0) pct = DEFAULT_PLAN_PCT;
+  if (pct > 100) pct = 100;
+  return Math.max(0.1, Math.round(dayHrs * pct) / 100);
+}
+
+/** Work hours → planned day count (system suggest; 1 unit = 1 calendar day @ dayAvg h). */
+export function hoursToPlanShifts(hours, mac = {}) {
+  const h = Math.max(0, Number(hours) || 0);
+  return h > 0 ? Math.ceil(h / effectivePlanDayHours(mac)) : 0;
+}
+
+const toShifts = (seconds, mac = {}) => (seconds > 0 ? hoursToPlanShifts(seconds / 3600, mac) : 0);
 
 /** Machine Master rates — cavity (pcs/cycle), duration (sec/cycle). */
 export function parseMachineRates(mac = {}) {
@@ -41,22 +66,19 @@ export function qtyFromSlotHours(mac, hours) {
   const { cavity, duration } = parseMachineRates(mac);
   const hrs = Math.max(0, Number(hours) || 0);
   if (!(duration > 0) || !(hrs > 0)) return 0;
-  const cycles = Math.floor((hrs * 3600) / duration);
-  return Math.round(cycles * cavity);
+  return Math.round(Math.floor((hrs * 3600) / duration) * cavity);
 }
 
 /** One machine making `qty` pcs → { setup, run, total, shifts } in seconds. */
 function machineTime(mac, qty) {
   const { cavity, duration } = parseMachineRates(mac);
   const setup_seconds = Math.max(0, +mac.setup_time || 0);
-
   const cycles = qty > 0 ? Math.ceil(qty / cavity) : 0;
   const run_seconds = cycles * duration;
   const seconds = setup_seconds + run_seconds;
-
   return {
-    machine_id: +mac.machine_id,
-    machine_name: mac.macname || mac.name || mac.machine_label || `Machine ${mac.machine_id}`,
+    machine_id: +mac.machine_id || +mac.maccode || null,
+    machine_name: mac.macname || mac.name || mac.machine_label || `Machine ${mac.machine_id || mac.maccode}`,
     machine_number: mac.number || null,
     qty,
     cavity,
@@ -65,7 +87,22 @@ function machineTime(mac, qty) {
     setup_seconds,
     run_seconds,
     seconds,
-    shifts: toShifts(seconds),
+    shifts: toShifts(seconds, mac),
+    day_min: mac.day_min != null && Number(mac.day_min) > 0 ? Number(mac.day_min) : null,
+    plan_pct: mac.plan_pct != null ? Number(mac.plan_pct) : null,
+  };
+}
+
+/**
+ * Store on prod_plan when machine is final — whole minutes from Machine Master
+ * cavity / cycle / setup_time × line qty.
+ */
+export function calcMachineSetupRunMins(mac, qty) {
+  if (!mac) return { setup_min: null, run_min: null };
+  const m = finalizeMachine(machineTime(mac, Math.max(0, Number(qty) || 0)));
+  return {
+    setup_min: Math.floor((Number(m.setup_seconds) || 0) / 60),
+    run_min: Math.floor((Number(m.run_seconds) || 0) / 60),
   };
 }
 
@@ -74,7 +111,7 @@ function finalizeMachine(m) {
   const setup_seconds = Math.floor(Math.max(0, +m.setup_seconds || 0) / 60) * 60;
   const run_seconds = Math.floor(Math.max(0, +m.run_seconds || 0) / 60) * 60;
   const seconds = setup_seconds + run_seconds;
-  return { ...m, setup_seconds, run_seconds, seconds, shifts: toShifts(seconds) };
+  return { ...m, setup_seconds, run_seconds, seconds, shifts: toShifts(seconds, m) };
 }
 
 /**
@@ -84,7 +121,6 @@ function finalizeMachine(m) {
 function applyMultiJcSplit(machines, multiJc) {
   const n = machines.length;
   if (!MULTI_JC_SPLIT_TIME || !multiJc || n < 2) return machines.map(finalizeMachine);
-
   return machines.map((m) =>
     finalizeMachine({
       ...m,
@@ -135,13 +171,13 @@ export function calcJobCardProductionTime({ qty = 0, stages = [], process_plan =
     if (proc.machines?.length && !pick.machine_ids?.length) return fail(q, `Stage ${stage_no}: select a machine.`);
     if (proc.rm_items?.length && !pick.rm_item_dcodes?.length) return fail(q, `Stage ${stage_no}: select RM.`);
 
-    const raw = pick.machine_ids
-      .map((id) => proc.machines?.find((m) => +m.machine_id === id))
-      .filter(Boolean)
-      .map((mac) => machineTime(mac, q));
-
-    const machines = applyMultiJcSplit(raw, Boolean(proc.multi_jc));
-    // Top badge = sum of every machine line (single or multiple job card) — matches table rows.
+    const machines = applyMultiJcSplit(
+      pick.machine_ids
+        .map((id) => proc.machines?.find((m) => +m.machine_id === id))
+        .filter(Boolean)
+        .map((mac) => machineTime(mac, q)),
+      Boolean(proc.multi_jc)
+    );
     const stage_seconds = machines.reduce((sum, m) => sum + m.seconds, 0);
     const stage_shifts = machines.reduce((sum, m) => sum + (m.shifts || 0), 0);
     total_seconds += stage_seconds;
@@ -191,6 +227,107 @@ export function machineEstForPlan(est, maccode, stageNo = null) {
     run_seconds,
     qty: Number(hit.qty) > 0 ? Math.round(Number(hit.qty)) : null,
   };
+}
+
+/** Hours same as Setup / Run / Total chips (1 decimal). */
+const fmtHrs = (h) => String(Math.round((Number(h) || 0) * 10) / 10);
+
+function fmtNum(n, digits = 2) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return "0";
+  if (Number.isInteger(v)) return v.toLocaleString();
+  return Number(v.toFixed(digits)).toLocaleString(undefined, {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: digits,
+  });
+}
+
+/** Same DD/MM/YYYY as drawer. */
+function fmtDocDay(v) {
+  if (!v) return "—";
+  if (typeof v === "string") {
+    const m = v.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m) return `${m[3]}/${m[2]}/${m[1]}`;
+  }
+  const d = v instanceof Date ? v : new Date(v);
+  if (Number.isNaN(d.getTime())) return "—";
+  return `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}/${d.getFullYear()}`;
+}
+
+const finiteNum = (v) => {
+  if (v == null || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+};
+
+const line = (key, label, value) => ({ key, label, value });
+
+/**
+ * View-drawer Formula — clear steps, not too short / not noisy.
+ * Each line: values used → convert → result (matches chips above).
+ */
+export function buildEstFormulaBreakdown(row = {}, mac = {}) {
+  const qty = Math.max(0, Number(row.line_qty ?? row.qty) || 0);
+  const { cavity, duration } = parseMachineRates(mac);
+  const rawDiv = qty > 0 && cavity > 0 ? qty / cavity : 0;
+  const cycles = qty > 0 && cavity > 0 ? Math.ceil(rawDiv) : 0;
+  const runSec = cycles * Math.max(0, duration);
+
+  const setupMin = finiteNum(row.setup_min) ?? Math.floor(Math.max(0, Number(mac.setup_time) || 0) / 60);
+  const runMin = finiteNum(row.run_min) ?? Math.floor(runSec / 60);
+  const setupHrs = Math.round((setupMin / 60) * 10) / 10;
+  const runHrs = Math.round((runMin / 60) * 10) / 10;
+  const totalHrs = Number(row.est_hours) > 0 ? Number(row.est_hours) : Math.round(((setupMin + runMin) / 60) * 10) / 10;
+
+  const dayMinRaw = Number(mac.day_min);
+  const dayMin = Number.isFinite(dayMinRaw) && dayMinRaw > 0 ? dayMinRaw : DEFAULT_DAY_MIN;
+  let planPct = Number(mac.plan_pct);
+  if (!Number.isFinite(planPct) || planPct <= 0) planPct = DEFAULT_PLAN_PCT;
+  if (planPct > 100) planPct = 100;
+  const dayClockHrs = dayMin / 60;
+  const dayHrs = effectivePlanDayHours(mac);
+  const shifts = Number(row.est_shifts) > 0 ? Number(row.est_shifts) : totalHrs > 0 ? hoursToPlanShifts(totalHrs, mac) : null;
+  const shiftRaw = totalHrs > 0 && dayHrs > 0 ? totalHrs / dayHrs : 0;
+
+  const lines = [
+    line(
+      "qty",
+      "Qty",
+      cavity > 0
+        ? `${fmtNum(qty)} pcs  |  cavity ${fmtNum(cavity)} pcs/cycle  |  cycle ${fmtNum(duration)} sec`
+        : `${fmtNum(qty)} pcs`
+    ),
+    line(
+      "cycles",
+      "Cycles",
+      qty > 0 && cavity > 0
+        ? `${fmtNum(qty)} ÷ ${fmtNum(cavity)} = ${fmtNum(rawDiv, 2)}  →  ceil = ${fmtNum(cycles)}`
+        : "—"
+    ),
+    line("setup", "Setup", `${fmtNum(setupMin)} min ÷ 60 = ${fmtHrs(setupHrs)}h`),
+    line(
+      "run",
+      "Run",
+      duration > 0 && cycles > 0
+        ? `${fmtNum(cycles)} × ${fmtNum(duration)} sec = ${fmtNum(runSec)} sec ÷ 3600 = ${fmtHrs(runHrs)}h`
+        : `${fmtNum(runMin)} min ÷ 60 = ${fmtHrs(runHrs)}h`
+    ),
+    line("total", "Total", `Setup ${fmtHrs(setupHrs)}h + Run ${fmtHrs(runHrs)}h = ${fmtHrs(totalHrs)}h`),
+    line("day", "Day", `${fmtNum(dayMin)} min ÷ 60 = ${fmtHrs(dayClockHrs)}h × ${planPct}% = ${fmtHrs(dayHrs)}h`),
+    line(
+      "shifts",
+      "Shifts",
+      totalHrs > 0 && dayHrs > 0
+        ? `${fmtHrs(totalHrs)} ÷ ${fmtHrs(dayHrs)}/day = ${fmtNum(shiftRaw, 2)}  →  ceil = ${shifts} days`
+        : "—"
+    ),
+  ];
+
+  if (row.sys_start && row.sys_end) {
+    lines.push(line("span", "Span", `${fmtDocDay(row.sys_start)} → ${fmtDocDay(row.sys_end)}  (${shifts || "—"} days @ ${fmtHrs(dayHrs)}h)`));
+  }
+
+  return { total_hrs: totalHrs, day_hrs: dayHrs, est_shifts: shifts, lines };
 }
 
 /** Board / plan API — one prod_plan row (same math as Maintain JC). */

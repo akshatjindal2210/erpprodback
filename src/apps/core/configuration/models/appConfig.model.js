@@ -178,6 +178,23 @@ export async function getProductionMaintainJobcardToolingRequired() {
   }
 }
 
+/**
+ * ±% band for Job Card Board Complete vs JC plan qty (produced from prod_entry).
+ * Enforced only when prod_entry rows exist for that JC/process. Default 1.
+ */
+export async function getProductionCompleteQtyTolerancePct() {
+  try {
+    const raw = await getAppConfigValue(PRODUCTION_APP_CONFIG_KEYS.COMPLETE_QTY_TOLERANCE_PCT);
+    if (raw != null && String(raw).trim() !== "") {
+      const n = Number(String(raw).trim());
+      if (Number.isFinite(n)) return Math.max(0, Math.min(100, n));
+    }
+  } catch {
+    /* table missing */
+  }
+  return 1;
+}
+
 export async function getForwardingShortageQtyPercentage() {
   try {
     const raw = await getAppConfigValue(APP_CONFIG_KEYS.FORWARDING_SHORTAGE_QTY_PERCENTAGE);

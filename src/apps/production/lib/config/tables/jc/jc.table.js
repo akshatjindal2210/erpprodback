@@ -8,9 +8,9 @@ export async function createJobCardTable() {
       docno              INTEGER PRIMARY KEY,
       pjobcardno         VARCHAR(30) UNIQUE,
       jobcarddt          DATE NOT NULL DEFAULT CURRENT_DATE,
-      type               SMALLINT NOT NULL DEFAULT 0,
       itemdcode          INTEGER NOT NULL,
       status             VARCHAR(20) NOT NULL DEFAULT 'Pending',
+      status_code        SMALLINT NOT NULL DEFAULT 1,
       remarks            TEXT,
       jobcardno          INTEGER,
       jcseriescode       INTEGER NOT NULL DEFAULT 30,
@@ -33,7 +33,8 @@ export async function createJobCardTable() {
     );
     CREATE INDEX IF NOT EXISTS prod_jc_prime_idx ON ${T.JC} (itemdcode) WHERE is_deleted = false;
     CREATE INDEX IF NOT EXISTS prod_jc_tooling_approved_idx ON ${T.JC} (tooling_approved) WHERE is_deleted = false;
-    CREATE INDEX IF NOT EXISTS prod_jc_type_idx ON ${T.JC} (type) WHERE is_deleted = false;
+    CREATE INDEX IF NOT EXISTS prod_jc_series_idx ON ${T.JC} (jcseriescode) WHERE is_deleted = false;
+    CREATE INDEX IF NOT EXISTS prod_jc_status_code_idx ON ${T.JC} (status_code) WHERE is_deleted = false;
     CREATE INDEX IF NOT EXISTS prod_jc_jobcarddt_idx ON ${T.JC} (jobcarddt) WHERE is_deleted = false;
     CREATE UNIQUE INDEX IF NOT EXISTS prod_jc_erp_no_uq
       ON ${T.JC} (jcseriescode, fyid, jobcardno)

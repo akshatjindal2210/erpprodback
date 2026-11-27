@@ -5,9 +5,11 @@
  *   version: 1,
  *   meta: {
  *     appKey, pageKey, dashboardKey, dashboardName,
- *     scope: "global" | "users",
+ *     scope: "global" | "users" | "attributes" | "mixed",
  *     targetUserIds: number[],
  *     defaultForUserIds: number[],
+ *     targetAttributeIds: number[],
+ *     defaultForAttributeIds: number[],
  *     published: boolean,
  *     active: boolean,
  *     updatedAt, updatedBy
@@ -24,6 +26,19 @@ export function normalizeUserIds(userIds = []) {
     .map((value) => Number(value))
     .filter((value) => Number.isInteger(value) && value > 0)
     .sort((a, b) => a - b);
+}
+
+export function normalizeAttributeIds(attributeIds = []) {
+  return normalizeUserIds(attributeIds);
+}
+
+export function resolveDashboardAudienceScope(targetUserIds = [], targetAttributeIds = []) {
+  const hasUsers = normalizeUserIds(targetUserIds).length > 0;
+  const hasAttrs = normalizeAttributeIds(targetAttributeIds).length > 0;
+  if (hasUsers && hasAttrs) return "mixed";
+  if (hasUsers) return "users";
+  if (hasAttrs) return "attributes";
+  return "global";
 }
 
 export function parseDashboardDocument(raw = {}) {
@@ -116,6 +131,8 @@ export function buildDashboardDocument({
   scope = "global",
   targetUserIds = [],
   defaultForUserIds = [],
+  targetAttributeIds = [],
+  defaultForAttributeIds = [],
   widgets = [],
   actorId = null,
   isPublished = true,
@@ -123,7 +140,14 @@ export function buildDashboardDocument({
   version = 1,
   pageModule = null,
 }) {
-  const normalizedScope = scope === "users" ? "users" : "global";
+  const users = normalizeUserIds(targetUserIds);
+  const attrs = normalizeAttributeIds(targetAttributeIds);
+  // Audience is derived from selected users/attributes (scope arg kept for callers).
+  const normalizedScope =
+    String(scope || "").toLowerCase() === "global" && !users.length && !attrs.length
+      ? "global"
+      : resolveDashboardAudienceScope(users, attrs);
+  const isTargeted = normalizedScope !== "global";
   return {
     version,
     meta: {
@@ -133,8 +157,10 @@ export function buildDashboardDocument({
       dashboardKey,
       dashboardName,
       scope: normalizedScope,
-      targetUserIds: normalizedScope === "users" ? normalizeUserIds(targetUserIds) : [],
+      targetUserIds: isTargeted ? users : [],
       defaultForUserIds: normalizeUserIds(defaultForUserIds),
+      targetAttributeIds: isTargeted ? attrs : [],
+      defaultForAttributeIds: normalizeAttributeIds(defaultForAttributeIds),
       published: Boolean(isPublished),
       active: isActive !== false,
       updatedAt: new Date().toISOString(),

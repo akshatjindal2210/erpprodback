@@ -1,51 +1,12 @@
 import {
-  PROCESS_TYPE, PROCESS_TYPE_KEY, findPlans, loadStages, findPrimeIdsByItems,
+  PROCESS_TYPE, PROCESS_TYPE_KEY, findPlans, loadStages, findPrimeIdsByItems, planRmByPrimeItems,
   savePrime, deletePrime, saveFg, deleteFg, setPlanApproval,
 } from "../models/itemProcess.model.js";
 import { rmItemMap, labelStageRm } from "../../../../rmstore/modules/production/utils/erpItems.js";
-import dbQuery from "../../../../../config/db/db.js";
-import { RMSTORE_TABLES as R } from "../../../../../config/db/dbTables.js";
 import { getImsMapsSafe, canonicalCode } from "../../../../ims/lib/utils/erp-api/lookup/imsLookup.js";
 import { logActivity } from "../../../../core/lib/utils/activity/logActivity.js";
 import { extractListParams } from "../../../../core/lib/utils/query/queryHelper.js";
 import { auditUserName, normalizeApprovedInput } from "../../../../core/lib/utils/auth/approval.js";
-
-/**
- * Prime / Finish Process Master — saved in eng_item_process only (item names from IMS). Item RM is only read for default RM.
- * Row sent to the UI (same shape for both types):
- *   { id, type: "prime" | "fg", item_dcode, item_code, item_desc,
- *     prime_item_code, prime_item_desc,   ← FG: its prime item, live from IMS (not stored)
- *     rm_items,                    ← prime item's RM from Item RM (production), DB order — pre-selected on RM wire processes
- *     process,                     ← DB JSON as stored
- *     prime_process, fg_process,   ← { id, stages (names live), created_by, ... } for the forms
- *     created_by_name, created_at, updated_by_name, updated_at }
- */
-
-/**
- * Prime item → its Item RM (rmstore_master_production) RM list, in the stored order (serial = priority).
- * Read only, for the form's default RM — nothing is linked or written there.
- */
-async function primeItemRm(primeItems, rmMap) {
-  const dcodes = [...new Set(primeItems.map(Number).filter(Boolean))];
-  if (!dcodes.length) return new Map();
-  const rows = await dbQuery(
-    `SELECT item_dcode, rm_items FROM ${R.MASTER_PRODUCTION} WHERE item_dcode = ANY($1::int[]) AND is_deleted = false`,
-    [dcodes]
-  );
-  return new Map(
-    rows.map((r) => [
-      Number(r.item_dcode),
-      (Array.isArray(r.rm_items) ? r.rm_items : []).map((rm) => {
-        const live = rmMap.get(canonicalCode(rm.rm_item_dcode));
-        return {
-          rm_item_dcode: Number(rm.rm_item_dcode),
-          rm_item_code: live?.item_code || rm.rm_item_code || `RM ${rm.rm_item_dcode}`,
-          rm_item_desc: live?.item_desc ?? rm.rm_item_desc ?? null,
-        };
-      }),
-    ])
-  );
-}
 
 const send = (res, err) => res.status(err.statusCode || 500).json({ success: false, message: err.message });
 
@@ -53,13 +14,12 @@ async function toViews(rows, type) {
   if (!rows.length) return [];
   const [{ itemMap }, rmMap] = await Promise.all([getImsMapsSafe(), rmItemMap()]);
   const item = (dcode) => itemMap.get(canonicalCode(dcode)) || {};
-  // Prime → itself; FG → its prime item, live from IMS (primitemdcode, else itself)
   const primeItems = rows.map((r) =>
     type === PROCESS_TYPE.PRIME ? Number(r.item_dcode) : Number(item(r.item_dcode).primitemdcode) || Number(r.item_dcode)
   );
-  const [primeIdByItem, rmByItem] = await Promise.all([
+  const [primeIdByItem, rmMapByPrime] = await Promise.all([
     findPrimeIdsByItems(primeItems, { approvedOnly: false }),
-    primeItemRm(primeItems, rmMap),
+    planRmByPrimeItems(primeItems, rmMap, { storeFallback: true }),
   ]);
   const primeIdOf = (r, i) => (type === PROCESS_TYPE.PRIME ? r.id : primeIdByItem.get(primeItems[i])) || null;
   const stageMap = await loadStages(rows.flatMap((r, i) => [r.id, primeIdOf(r, i)]));
@@ -80,7 +40,7 @@ async function toViews(rows, type) {
         item_desc: item(r.item_dcode).item_desc || null,
         prime_item_code: item(primeItem).item_code || null,
         prime_item_desc: item(primeItem).item_desc || null,
-        rm_items: rmByItem.get(primeItem) || [],
+        rm_items: rmMapByPrime.get(primeItem) || [],
         process: r.process || null,
         prime_process: await plan(primeId),
         fg_process: type === PROCESS_TYPE.FG && r.id ? await plan(r.id) : null,
@@ -119,7 +79,7 @@ function itemProcessController(type) {
 
   /**
    * `{ id }` → that row. `{ item_dcode }` → the item's row (form picked an item).
-   * Item without a row yet → draft (id null) with its prime item's RM (+ for FG its prime, for the locked Prime block).
+   * No row yet → draft (id null) with prime RM (+ FG locked prime block).
    */
   const get = async (req, res) => {
     try {
@@ -135,10 +95,6 @@ function itemProcessController(type) {
     }
   };
 
-  /**
-   * Shared save. `allowUpdate` comes from the route (`/create` vs `/update`), not body.id —
-   * so add-only clients cannot forge an update via `/create`.
-   */
   const save = (allowUpdate) => async (req, res) => {
     try {
       const { item_dcode } = req.body || {};
@@ -161,8 +117,20 @@ function itemProcessController(type) {
         saveItemDcode = existing.item_dcode;
       }
 
-      const input = { item_dcode: saveItemDcode, processJson, user: auditUserName(req), allowUpdate };
-      const out = isPrime ? await savePrime(input) : await saveFg(input);
+      const out = isPrime
+        ? await savePrime({
+            item_dcode: saveItemDcode,
+            processJson,
+            rm_items: req.body?.rm_items,
+            user: auditUserName(req),
+            allowUpdate,
+          })
+        : await saveFg({
+            item_dcode: saveItemDcode,
+            processJson,
+            user: auditUserName(req),
+            allowUpdate,
+          });
       const [row] = await findPlans({ type, id: out.id });
       log(req, out.created ? "create" : "update", out.id, { item_dcode: row.item_dcode, process: row.process }, row);
       const [data] = await toViews([row], type);
@@ -191,7 +159,6 @@ function itemProcessController(type) {
     }
   };
 
-  /** POST /approve — body { id, approved?: true | false } (default approve). */
   const approve = async (req, res) => {
     try {
       const id = Number(req.body?.id);

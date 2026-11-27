@@ -399,6 +399,7 @@ function buildValidatedMasterFields(body) {
   const department_id = body.department_id ? Number(body.department_id) : null;
   const designation_id = body.designation_id ? Number(body.designation_id) : null;
   const assigneePersonIds = parseIdList(body.assignee_person_ids ?? body.person_ids);
+  const assigneeAttributeIds = parseIdList(body.assignee_attribute_ids ?? body.target_attribute_ids ?? body.attribute_ids);
   let person_id = body.person_id ? Number(body.person_id) : null;
   const due_time = body.due_time;
   const form_schema = body.form_schema;
@@ -429,8 +430,13 @@ function buildValidatedMasterFields(body) {
 
   const hasDeptScope = !!department_id;
   const hasPersonScope = !!person_id || storedPersonIds.length > 0;
-  if (!hasDeptScope && !hasPersonScope) {
-    return { error: "Select a department or at least one person" };
+  const hasAttributeScope = assigneeAttributeIds.length > 0;
+  // Attribute mode is exclusive of person/dept (Dashboard-style: pick users OR attributes OR dept).
+  if (hasAttributeScope && (hasPersonScope || hasDeptScope)) {
+    return { error: "Use either people/department or attributes — not both" };
+  }
+  if (!hasDeptScope && !hasPersonScope && !hasAttributeScope) {
+    return { error: "Select a department, at least one person, or at least one attribute" };
   }
   if (designation_id && !department_id && !hasPersonScope) {
     return { error: "Department is required when designation is set" };
@@ -510,10 +516,11 @@ function buildValidatedMasterFields(body) {
       ...recurrencePayload,
       weightage: weightageNum,
       verification_user_id: verification_user_id || null,
-      department_id: department_id || null,
-      designation_id: designation_id || null,
-      person_id: person_id || null,
-      assignee_person_ids: storedPersonIds.length ? storedPersonIds : null,
+      department_id: hasAttributeScope ? null : (department_id || null),
+      designation_id: hasAttributeScope ? null : (designation_id || null),
+      person_id: hasAttributeScope ? null : (person_id || null),
+      assignee_person_ids: hasAttributeScope ? null : (storedPersonIds.length ? storedPersonIds : null),
+      assignee_attribute_ids: hasAttributeScope ? assigneeAttributeIds : null,
       due_time: task_type === "frequently" ? (resolvedDueTime || "11:00") : null,
       day_offset: task_type === "frequently" ? clampDayOffset(day_offset) : 0,
       include_sunday: task_type === "frequently" ? parseBool(include_sunday, false) : false,
@@ -971,12 +978,16 @@ export async function createClTask(req, res) {
     if (!assignees.length) {
       return res.status(400).json({
         success: false,
-        message: built.data.department_id
-          ? "No active users found for this department / designation"
-          : "No active assignees found",
+        message: built.data.assignee_attribute_ids?.length
+          ? "No active users found for the selected attribute(s)"
+          : built.data.department_id
+            ? "No active users found for this department / designation"
+            : "No active assignees found",
       });
     }
+    /** Multi person list → verifier may be anyone. Attribute / dept → verifier must be outside assignees. */
     const isMultiPerson = (built.data.assignee_person_ids || []).length > 1;
+    const isAttributeScope = (built.data.assignee_attribute_ids || []).length > 0;
     if (
       !isMultiPerson &&
       built.data.verification_required &&
@@ -985,7 +996,9 @@ export async function createClTask(req, res) {
     ) {
       return res.status(400).json({
         success: false,
-        message: "Assignee cannot be the verification person",
+        message: isAttributeScope
+          ? "Verification person cannot be a user who has the selected attribute(s)"
+          : "Assignee cannot be the verification person",
       });
     }
 
@@ -1079,12 +1092,16 @@ export async function updateClTask(req, res) {
     if (!assignees.length) {
       return res.status(400).json({
         success: false,
-        message: built.data.department_id
-          ? "No active users found for this department / designation"
-          : "No active assignees found",
+        message: built.data.assignee_attribute_ids?.length
+          ? "No active users found for the selected attribute(s)"
+          : built.data.department_id
+            ? "No active users found for this department / designation"
+            : "No active assignees found",
       });
     }
+    /** Multi person list → verifier may be anyone. Attribute / dept → verifier must be outside assignees. */
     const isMultiPerson = (built.data.assignee_person_ids || []).length > 1;
+    const isAttributeScope = (built.data.assignee_attribute_ids || []).length > 0;
     if (
       !isMultiPerson &&
       built.data.verification_required &&
@@ -1093,7 +1110,9 @@ export async function updateClTask(req, res) {
     ) {
       return res.status(400).json({
         success: false,
-        message: "Assignee cannot be the verification person",
+        message: isAttributeScope
+          ? "Verification person cannot be a user who has the selected attribute(s)"
+          : "Assignee cannot be the verification person",
       });
     }
 

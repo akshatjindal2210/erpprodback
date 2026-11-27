@@ -12,7 +12,7 @@ const USER_LIST_JOIN = `
 
 const ALLOWED_SELECT_FIELDS = [
   "id", "name", "username", "usercode", "email", "phone", "type", "status",
-  "auth_source", "department_id", "designation_id", "special_permissions", "created_at", "updated_at",
+  "auth_source", "department_id", "designation_id", "special_permissions", "attribute_ids", "created_at", "updated_at",
 ];
 const ALLOWED_FILTER_FIELDS = [
   "id", "usercode", "name", "username", "email", "phone", "type", "status",

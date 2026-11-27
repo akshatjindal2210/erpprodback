@@ -36,11 +36,9 @@ export async function findInwardRegisterCoils(in_uid) {
   );
 }
 
-/** Active coils still on this store-in register (editable). */
 function isLiveInwardCoil(coil) {
   const st = String(coil?.status || "active").toLowerCase();
-  if (st === "active") return true;
-  return st === "rejected" && coil?.ipr_uid != null;
+  return st === "active" || st === "rejected";
 }
 
 /** Group register coils by location (IMS inward modal analog). */
@@ -185,7 +183,7 @@ export async function repairInwardRegisterLocations(in_uid) {
        WHERE in_uid = $2
          AND coil_no_uid = ANY($3::text[])
          AND location_id IS NULL
-         AND COALESCE(status, 'active') = 'active'
+         AND (COALESCE(status, 'active') = 'active' OR LOWER(COALESCE(status, '')) = 'rejected')
        RETURNING coil_no_uid`,
       [lid, id, uids]
     );

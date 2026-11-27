@@ -1,4 +1,4 @@
-import { findCoils, findCoilByUid } from "../models/coil.model.js";
+import { findCoils, findCoilByUid, findHeatVendorsByPjobcardno } from "../models/coil.model.js";
 import { findPendingStoreInForCoil } from "../../in-process-request/models/inProcessRequest.model.js";
 import { extractListParams, sanitizeFilters } from "../../../../core/lib/utils/query/queryHelper.js";
 import { sanitizeSearch } from "../../../../core/lib/utils/helper/helper.js";
@@ -128,6 +128,20 @@ export const getCoilsViews = async (req, res) => {
     return res.json({ success: true, ...result });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+/** POST { pjobcardno } → [{ coil_no_uid, heat_no, vendor }] */
+export const listJcHeatVendors = async (req, res) => {
+  try {
+    const pjobcardno = String(req.body?.pjobcardno || req.body?.job_card_no || "").trim();
+    if (!pjobcardno) {
+      return res.status(400).json({ success: false, message: "Job card number is required." });
+    }
+    const data = await findHeatVendorsByPjobcardno(pjobcardno);
+    return res.json({ success: true, data });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message || "Failed to load heat / vendor." });
   }
 };
 

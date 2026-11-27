@@ -20,6 +20,7 @@ export async function createTaskClTasksMasterTable() {
       designation_id         INT DEFAULT NULL REFERENCES ${C.DESIGNATIONS}(id) ON DELETE SET NULL,
       person_id              INT DEFAULT NULL REFERENCES ${C.USERS}(id) ON DELETE SET NULL,
       assignee_person_ids    JSONB DEFAULT NULL,
+      assignee_attribute_ids JSONB DEFAULT NULL,
       due_time               VARCHAR(5) DEFAULT '11:00',
       day_offset             INT NOT NULL DEFAULT 0 CHECK (day_offset >= 0 AND day_offset <= 14),
       next_occurrence        DATE DEFAULT NULL,
@@ -43,6 +44,7 @@ export async function createTaskClTasksMasterTable() {
   await patchTableSchema(dbQuery, T.CL_TASKS_MASTER, {
     columns: [
       patchCol("assignee_person_ids", "JSONB DEFAULT NULL"),
+      patchCol("assignee_attribute_ids", "JSONB DEFAULT NULL"),
       patchCol("include_sunday", "BOOLEAN NOT NULL DEFAULT FALSE"),
     ],
   });

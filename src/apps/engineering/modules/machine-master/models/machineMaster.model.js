@@ -7,11 +7,11 @@ const ATTR = MST_TABLES.ATTRIBUTES;
 
 const ALLOWED_FILTER_FIELDS = ["maccode", "macproccode", "macno", "approved", "is_active", "from_date", "to_date"];
 const ALLOWED_SORT_FIELDS = [
-  "maccode", "macname", "macno", "macproccode", "cavity", "maccycletime", "setup_time", "plan_pct", "prod_pct",
+  "maccode", "macname", "macno", "macproccode", "cavity", "maccycletime", "setup_time", "day_min", "plan_pct", "prod_pct",
   "approved", "is_active", "created_at", "updated_at",
 ];
 const ALLOWED_UPDATE_FIELDS = [
-  "macname", "macno", "macproccode", "cavity", "maccycletime", "setup_time", "plan_pct", "prod_pct",
+  "macname", "macno", "macproccode", "cavity", "maccycletime", "setup_time", "day_min", "plan_pct", "prod_pct",
   "make", "model", "remark", "industry_4_0",
   "is_active", "approved", "approved_by", "approved_at", "updated_by", "updated_at",
 ];
@@ -25,7 +25,7 @@ const ATTR_JSON = `(SELECT COALESCE(json_agg(json_build_object('id', a.id, 'name
 
 const DEFAULT_FIELDS = [
   "mm.maccode", "mm.macname", "mm.macno", "mm.macproccode",
-  "mm.cavity", "mm.maccycletime", "mm.setup_time", "mm.plan_pct", "mm.prod_pct",
+  "mm.cavity", "mm.maccycletime", "mm.setup_time", "mm.day_min", "mm.plan_pct", "mm.prod_pct",
   "mm.make", "mm.model", "mm.remark", "mm.industry_4_0",
   "mm.attribute_ids", ATTR_JSON,
   `pm.procname AS process_name`, "pm.depth AS process_depth",

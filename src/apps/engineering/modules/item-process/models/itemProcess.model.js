@@ -1,10 +1,12 @@
 import dbQuery, { withTransaction } from "../../../../../config/db/db.js";
-import { ENGINEERING_TABLES as E } from "../../../../../config/db/dbTables.js";
+import { ENGINEERING_TABLES as E, RMSTORE_TABLES as R } from "../../../../../config/db/dbTables.js";
 import { getImsMapsSafe, canonicalCode } from "../../../../ims/lib/utils/erp-api/lookup/imsLookup.js";
+import { resolveProductionSnapshot } from "../../../../rmstore/modules/production/utils/erpItems.js";
 import { PROCESS_FLAGS, PROCESS_STAGE, flagsOf } from "../../process-master/models/processMaster.model.js";
 
 /**
- * Item process — Prime / Finish process plans (eng_item_process). Engineering only: no Item RM (rmstore) link.
+ * Item process — Prime / Finish process plans (eng_item_process).
+ * Plan RM = column `rm_items` only (not inside process JSON).
  *
  *   HN006   → #1  type 1 (prime), item_dcode HN006
  *   HN006   → #2  type 2 (fg),    item_dcode HN006     ┐
@@ -53,30 +55,75 @@ function mapMachine(mac) {
     cavity: mac.cavity ?? null,
     maccycletime: Number(mac.maccycletime) || 0,
     setup_time: Number(mac.setup_time) || 0,
+    day_min: mac.day_min != null && Number(mac.day_min) > 0 ? Number(mac.day_min) : null,
+    plan_pct: mac.plan_pct != null ? Number(mac.plan_pct) : null,
   };
 }
 
-/** SAVE: form process → JSON line. All → `{ all: true, machines: [] }`. */
+/** Normalize RM list → [{ rm_item_dcode, rm_item_code, rm_item_desc }] (legacy `rm: [id]` ok). */
+function rmObjectsFrom(src) {
+  const raw = Array.isArray(src?.rm_items)
+    ? src.rm_items
+    : Array.isArray(src?.rm)
+      ? src.rm.map((d) => ({ rm_item_dcode: d }))
+      : Array.isArray(src)
+        ? src
+        : [];
+  return raw
+    .map((r) => {
+      const d = Number(r?.rm_item_dcode ?? r?.itemdcode ?? r);
+      if (!(d > 0)) return null;
+      return {
+        rm_item_dcode: d,
+        rm_item_code: r?.rm_item_code || r?.item_code || "",
+        rm_item_desc: r?.rm_item_desc ?? r?.item_desc ?? null,
+      };
+    })
+    .filter(Boolean);
+}
+
+/** eng plan RM. Form: `{ storeFallback: true }` → else Item RM Master. JC: default eng only. */
+export async function planRmByPrimeItems(itemDcodes = [], _rmMap = null, { storeFallback = false } = {}) {
+  const dcodes = uniqNums(itemDcodes);
+  if (!dcodes.length) return new Map();
+  const eng = await dbQuery(
+    `SELECT item_dcode, rm_items FROM ${IP} WHERE type = ${PROCESS_TYPE.PRIME} AND item_dcode = ANY($1::int[]) AND is_deleted = false`,
+    [dcodes]
+  );
+  const out = new Map((eng || []).map((r) => [Number(r.item_dcode), rmObjectsFrom({ rm_items: r.rm_items })]));
+  if (!storeFallback) return out;
+  const store = await dbQuery(
+    `SELECT item_dcode, rm_items FROM ${R.MASTER_PRODUCTION} WHERE item_dcode = ANY($1::int[]) AND is_deleted = false`,
+    [dcodes]
+  );
+  for (const r of store || []) {
+    const d = Number(r.item_dcode);
+    if (!(out.get(d) || []).length) out.set(d, rmObjectsFrom({ rm_items: r.rm_items }));
+  }
+  return out;
+}
+
+/** SAVE: process + machines only (RM = column `rm_items`). */
 function toLine(p, proc) {
   const allMc = wantsAllMc(p, proc);
   const machines = !proc.inhouse || allMc ? [] : idsOf(p.machines, "machine_id");
-  const line = {
-    process: Number(p.process_id),
-    machines,
-    rm: proc.rm_wire ? idsOf(p.rm_items, "rm_item_dcode") : [],
-  };
+  const line = { process: Number(p.process_id), machines };
   if (allMc) line.all = true;
   return line;
 }
 
-/** READ: JSON line → form/API process (live names/flags). All expands to Machine Master rows. */
+/** READ: JSON line → form/API process (RM stamped in loadStages). */
 function fromLine(line, index, m) {
   const proc = m.procById.get(Number(line.process));
   const flags = flagsOf(proc);
   const allMc = isStoredAllMc(line, proc);
   const machines = allMc
     ? (m.macByProc.get(Number(line.process)) || []).map(mapMachine)
-    : (line.machines || []).map((id) => m.macById.get(Number(id))).filter(Boolean).map(mapMachine);
+    : (line.machines || []).map((id) => {
+        const mid = Number(id);
+        const mac = m.macById.get(mid);
+        return mac ? mapMachine(mac) : { machine_id: mid, machine_label: `Machine ${mid}` };
+      });
   return {
     process_id: Number(line.process),
     process_name: proc?.procname || `Process ${line.process}`,
@@ -86,7 +133,7 @@ function fromLine(line, index, m) {
     ...flags,
     all_mc: allMc,
     machines,
-    rm_items: flags.rm_wire ? (line.rm || []).map((d) => ({ rm_item_dcode: Number(d) })) : [],
+    rm_items: [],
   };
 }
 
@@ -106,13 +153,13 @@ async function loadMasters(lines, { activeOnly = false } = {}) {
   const [machines, allMachines] = await Promise.all([
     machineIds.length
       ? dbQuery(
-          `SELECT maccode, macname, macno, macproccode, cavity, maccycletime, setup_time FROM ${E.MACHINE_MASTER} WHERE maccode = ANY($1::int[])${active}`,
+          `SELECT maccode, macname, macno, macproccode, cavity, maccycletime, setup_time, day_min, plan_pct FROM ${E.MACHINE_MASTER} WHERE maccode = ANY($1::int[])${active}`,
           [machineIds]
         )
       : Promise.resolve([]),
     allProcessIds.length
       ? dbQuery(
-          `SELECT maccode, macname, macno, macproccode, cavity, maccycletime, setup_time FROM ${E.MACHINE_MASTER}
+          `SELECT maccode, macname, macno, macproccode, cavity, maccycletime, setup_time, day_min, plan_pct FROM ${E.MACHINE_MASTER}
            WHERE macproccode = ANY($1::int[])${active} ORDER BY macno, maccode`,
           [allProcessIds]
         )
@@ -138,8 +185,8 @@ function buildProcessJson({ type, stages, connecting }) {
 }
 
 /**
- * SAVE: form `{ stages: [{ processes: [{ process_id, machines, rm_items }] }] }` → checked JSON stages
- *   [{ stage: 1, processes: [toLine(…), …] }, …]   (empty stages dropped, renumbered 1, 2, 3…)
+ * SAVE: form `{ stages: [{ processes: [{ process_id, machines }] }] }` → JSON stages
+ *   [{ stage: 1, processes: [toLine(…), …] }, …]   (RM not stored here — column `rm_items`)
  */
 async function buildStages(processJson, type) {
   const formStages = (processJson?.stages || [])
@@ -235,29 +282,37 @@ export async function findPlans({ type, id = null, item_dcode = null, approvedOn
   if (item_dcode != null) conds.push(`item_dcode = $${values.push(Number(item_dcode))}`);
   if (approvedOnly) conds.push(`is_approved = true`);
   return dbQuery(
-    `SELECT id, type, item_dcode, process, is_approved, approved_by, approved_at,
+    `SELECT id, type, item_dcode, process, rm_items, is_approved, approved_by, approved_at,
             created_by, created_at, updated_by, updated_at
      FROM ${IP} WHERE ${conds.join(" AND ")} ORDER BY id DESC`,
     values
   );
 }
 
-/** READ: many plans → Map id → { stages: [{ stage_no, processes: [fromLine(…)] }], created_by, created_at, updated_by, updated_at }. */
+/** READ: plan id → stages. RM-wire processes get column `rm_items` (else legacy JSON RM). */
 export async function loadStages(ids = []) {
   const result = new Map();
   const planIds = uniqNums(ids);
   if (!planIds.length) return result;
 
-  const rows = await dbQuery(`SELECT id, process, created_by, created_at, updated_by, updated_at FROM ${IP} WHERE id = ANY($1::int[])`, [planIds]);
+  const rows = await dbQuery(
+    `SELECT id, process, rm_items, created_by, created_at, updated_by, updated_at FROM ${IP} WHERE id = ANY($1::int[])`,
+    [planIds]
+  );
   const m = await loadMasters(rows.flatMap((r) => [
     ...(r.process?.stages || []).flatMap((st) => st.processes || []),
     ...(Number(r.process?.connecting) > 0 ? [{ process: Number(r.process.connecting), machines: [] }] : []),
   ]));
 
   for (const r of rows) {
+    const planRm = rmObjectsFrom({ rm_items: r.rm_items });
     const stages = (r.process?.stages || []).map((st) => ({
       stage_no: Number(st.stage),
-      processes: (st.processes || []).map((line, i) => fromLine(line, i, m)),
+      processes: (st.processes || []).map((line, i) => {
+        const p = fromLine(line, i, m);
+        if (!p.rm_wire) return p;
+        return { ...p, rm_items: planRm.length ? planRm : rmObjectsFrom(line) };
+      }),
     }));
     const connecting = Number(r.process?.connecting) || null;
     result.set(Number(r.id), {
@@ -280,13 +335,13 @@ const softDelete = (client, id, user) =>
  * Insert or update the active row of (type, item_dcode).
  * `allowUpdate: false` → create only (Add). Existing row → 409 (do not edit via /create).
  */
-async function upsertPlan(client, { type, item_dcode, process, user, allowUpdate = true }) {
+async function upsertPlan(client, { type, item_dcode, process, rm_items = [], user, allowUpdate = true }) {
   const { rows: found } = await client.query(
     `SELECT id FROM ${IP} WHERE type = $1 AND item_dcode = $2 AND is_deleted = false FOR UPDATE`,
     [type, item_dcode]
   );
   const json = JSON.stringify(process);
-  // Two saves of the same item at once → the second hits the unique index (type, item_dcode): 409, not 500
+  const rmJson = JSON.stringify(Array.isArray(rm_items) ? rm_items : []);
   const insertRace = (err) => {
     if (err?.code === "23505") throw httpError(409, "This item was just saved by another request. Refresh and try again.");
     throw err;
@@ -297,10 +352,10 @@ async function upsertPlan(client, { type, item_dcode, process, user, allowUpdate
     }
     await client.query(
       `UPDATE ${IP}
-       SET process = $2, updated_by = $3, updated_at = NOW(),
+       SET process = $2, rm_items = $3::jsonb, updated_by = $4, updated_at = NOW(),
            is_approved = false, approved_by = NULL, approved_at = NULL
        WHERE id = $1`,
-      [found[0].id, json, user]
+      [found[0].id, json, rmJson, user]
     );
     return { id: Number(found[0].id), created: false };
   }
@@ -308,26 +363,27 @@ async function upsertPlan(client, { type, item_dcode, process, user, allowUpdate
     throw httpError(404, "Process not found. Use Add to create it.");
   }
   const { rows } = await client.query(
-    `INSERT INTO ${IP} (type, item_dcode, process, created_by) VALUES ($1, $2, $3, $4) RETURNING id`,
-    [type, item_dcode, json, user]
+    `INSERT INTO ${IP} (type, item_dcode, process, rm_items, created_by)
+     VALUES ($1, $2, $3, $4::jsonb, $5) RETURNING id`,
+    [type, item_dcode, json, rmJson, user]
   ).catch(insertRace);
   return { id: Number(rows[0].id), created: true };
 }
 
 /* ───────────────────────── Prime ───────────────────────── */
 
-/** Insert / update the prime of a PRIME item (IMS PrimItemdcode = itself). Every FG on it sees the change. */
-export async function savePrime({ item_dcode, processJson, user, allowUpdate = true }) {
+/** Insert / update the prime of a PRIME item. Plan `rm_items` required (Item RM Master shape). */
+export async function savePrime({ item_dcode, processJson, rm_items, user, allowUpdate = true }) {
   const itemDcode = Number(item_dcode);
   if (!itemDcode) throw httpError(400, "Select a prime item.");
   if ((await resolvePrimeItemDcode(itemDcode)) !== itemDcode) {
     throw httpError(400, "This is a finish item — save its process in Finish Process Master.");
   }
+  const snap = await resolveProductionSnapshot(itemDcode, rm_items ?? processJson?.rm_items ?? []);
   const stages = await buildStages(processJson, PROCESS_TYPE.PRIME);
   const connecting = Number(processJson?.connecting_process_id);
   if (!connecting) throw httpError(400, "Select a connecting stage.");
   const connectingProc = (await loadMasters([{ process: connecting, machines: [] }], { activeOnly: true })).procById.get(connecting);
-  // Connecting Stage = Process Master stage CONNECTIVITY only (Prime flag not required).
   if (Number(connectingProc?.stage) !== PROCESS_STAGE.CONNECTIVITY) {
     throw httpError(400, `${connectingProc?.procname || "Process"} is not a connecting stage (need stage CONNECTIVITY).`);
   }
@@ -336,7 +392,14 @@ export async function savePrime({ item_dcode, processJson, user, allowUpdate = t
   }
   const process = buildProcessJson({ type: PROCESS_TYPE.PRIME, stages, connecting });
   return withTransaction((client) =>
-    upsertPlan(client, { type: PROCESS_TYPE.PRIME, item_dcode: itemDcode, process, user, allowUpdate })
+    upsertPlan(client, {
+      type: PROCESS_TYPE.PRIME,
+      item_dcode: itemDcode,
+      process,
+      rm_items: snap.rm_items,
+      user,
+      allowUpdate,
+    })
   );
 }
 
@@ -415,8 +478,9 @@ export async function saveFg({ item_dcode, processJson, user, allowUpdate = true
     throw httpError(400, "Process already used on the prime plan.");
   }
   const process = buildProcessJson({ type: PROCESS_TYPE.FG, stages, connecting });
+  /** FG keeps empty plan RM — inherits prime `rm_items` on read. */
   return withTransaction((client) =>
-    upsertPlan(client, { type: PROCESS_TYPE.FG, item_dcode: itemDcode, process, user, allowUpdate })
+    upsertPlan(client, { type: PROCESS_TYPE.FG, item_dcode: itemDcode, process, rm_items: [], user, allowUpdate })
   );
 }
 

@@ -10,7 +10,10 @@ import { numberedSectionTitle, hasValue, buildQcSummaryRows, QC_SPEC_COLUMNS, re
 import { rasterizePdfPages } from "./rasterizePdfPages.js";
 import { getPrintLogoBlock, buildPrintLogoCss } from "../../../../core/lib/utils/print/printLogo.js";
 
-const MAX_ATTACH_BYTES = 20 * 1024 * 1024;
+/** Hard ceiling — above this we skip embed (protects API memory). */
+const MAX_ATTACH_BYTES = 80 * 1024 * 1024;
+/** Above this → lite raster (fewer pages / smaller JPEG) + longer timeout. */
+const LARGE_PDF_BYTES = 20 * 1024 * 1024;
 
 function escapeHtml(s) {
   return String(s ?? "")
@@ -56,8 +59,14 @@ async function pdfToImageItems(doc) {
   try {
     if (!doc?.diskPath || !fs.existsSync(doc.diskPath)) return [];
     if (!isPdfFile(doc.diskPath) && !doc.isPdf) return [];
-    if (fs.statSync(doc.diskPath).size > MAX_ATTACH_BYTES) return [];
-    const pages = await rasterizePdfPages(doc.diskPath);
+    const size = fs.statSync(doc.diskPath).size;
+    if (size > MAX_ATTACH_BYTES) return [];
+    // Large PDFs: first pages only + short timeout so print stays fast.
+    const lite = size > LARGE_PDF_BYTES;
+    const pages = await rasterizePdfPages(doc.diskPath, {
+      lite,
+      timeoutMs: lite ? 20_000 : 45_000,
+    });
     const title = attachTitle(doc);
     const fileName = doc.fileName || "";
     return pages.map((src, i) => ({
@@ -475,6 +484,8 @@ export async function buildCoilFinderReportDocument(payload = {}) {
         font-family: "Times New Roman", Times, Georgia, serif;
         font-size: 9pt;
         color: #000;
+        padding-right: 2mm;
+        text-align: right;
       }
     }
     * { box-sizing: border-box; }

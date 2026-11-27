@@ -1,8 +1,8 @@
 import dbQuery from "../../../../../config/db/db.js";
 import { getCachedPermissions, setCachedPermissions } from "../../../../../config/auth/permissionCache.js";
 import { MST_TABLES as M } from "../../../../../config/db/dbTables.js";
-import { getDashboardConfigByKey, listDashboardConfigs, getDashboardWidgetsFromConfig, saveDashboardWidgetsToConfig, upsertDashboardConfig, deactivateDashboardByKey, listUserAccessibleDashboards, listAllPublishedDashboards, resolveUserDefaultDashboardKey, userCanAccessDashboard, clearDefaultForUsersFromOtherDashboards } from "../models/dashboardConfig.model.js";
-import { parseDashboardDocument, remapDashboardWidgetIds, sanitizeLayoutCoords, widgetToRuntimeRow, widgetToStoredJson, normalizeDeviceTarget } from "../../../lib/utils/schema/dashboardJsonSchema.js";
+import { getDashboardConfigByKey, listDashboardConfigs, getDashboardWidgetsFromConfig, saveDashboardWidgetsToConfig, upsertDashboardConfig, deactivateDashboardByKey, listUserAccessibleDashboards, listAllPublishedDashboards, resolveUserDefaultDashboardKey, userCanAccessDashboard, clearDefaultForUsersFromOtherDashboards, clearDefaultForAttributesFromOtherDashboards } from "../models/dashboardConfig.model.js";
+import { parseDashboardDocument, remapDashboardWidgetIds, sanitizeLayoutCoords, widgetToRuntimeRow, widgetToStoredJson, normalizeDeviceTarget, normalizeAttributeIds, resolveDashboardAudienceScope } from "../../../lib/utils/schema/dashboardJsonSchema.js";
 import { executeReadOnlyWidgetQuery } from "../../../lib/utils/query/queryExecutor.js";
 import { HybridQueryEngine, resolveHybridPgSql } from "../../../lib/utils/query/hybridQueryEngine.js";
 import { validateErpMssqlWidgetQuery, resolveErpMssqlSqlFromRequest, resolveErpMssqlRuntimeFilters, isErpMssqlDirectRequest, parseErpMssqlDirectRequest, isExternalMssqlSource, resolveExternalMssqlConfig, validateExternalMssqlWidgetQuery } from "../../../lib/utils/mssql/erpMssqlQuery.js";
@@ -67,6 +67,26 @@ function canUserSeeWidgetByAudience(widget, userId, isSuperAdmin) {
   const numericUserId = Number(userId);
   return ids.some((value) => Number(value) === numericUserId);
 }
+
+/** Run async work over items with a fixed concurrency (keeps ERP/MSSQL from stampeding). */
+async function mapWithConcurrency(items = [], concurrency = 4, mapper) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) return [];
+  const limit = Math.max(1, Math.min(Number(concurrency) || 4, list.length));
+  const results = new Array(list.length);
+  let nextIndex = 0;
+  const workers = Array.from({ length: limit }, async () => {
+    while (nextIndex < list.length) {
+      const index = nextIndex;
+      nextIndex += 1;
+      results[index] = await mapper(list[index], index);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+const LIVE_WIDGET_QUERY_CONCURRENCY = 4;
 
 async function userCanViewPageModule(user, pageModule) {
   const moduleName = String(pageModule || "").trim();
@@ -592,26 +612,47 @@ async function applyDashboardDefaultForUsers(appKey, pageKey, dashboardKey, defa
   await clearDefaultForUsersFromOtherDashboards(appKey, pageKey, dashboardKey, normalized, actorId);
 }
 
-function resolveDashboardScopeAndUsers({ dashboardKey = "default", scope = "global", targetUserIds = [], existingMeta = {} } = {}) {
+async function applyDashboardDefaultForAttributes(appKey, pageKey, dashboardKey, defaultForAttributeIds = [], actorId = null) {
+  const normalized = normalizeAttributeIds(defaultForAttributeIds);
+  if (!normalized.length) return;
+  await clearDefaultForAttributesFromOtherDashboards(appKey, pageKey, dashboardKey, normalized, actorId);
+}
+
+function resolveDashboardScopeAndAudience({
+  dashboardKey = "default",
+  scope = "global",
+  targetUserIds = [],
+  targetAttributeIds = [],
+  existingMeta = {},
+} = {}) {
   const normalizedKey = normalizeDashboardKey(dashboardKey);
   const incomingUsers = normalizeTargetUserIds(targetUserIds);
+  const incomingAttrs = normalizeAttributeIds(targetAttributeIds);
   const existingUsers = normalizeTargetUserIds(existingMeta?.targetUserIds || []);
+  const existingAttrs = normalizeAttributeIds(existingMeta?.targetAttributeIds || []);
   const existingScope = String(existingMeta?.scope || "global").toLowerCase();
 
   if (normalizedKey === "default") {
-    return { scope: "global", targetUserIds: [] };
+    return { scope: "global", targetUserIds: [], targetAttributeIds: [] };
   }
 
-  if (String(scope || "").toLowerCase() === "users" || existingScope === "users") {
-    return {
-      scope: "users",
-      targetUserIds: incomingUsers.length ? incomingUsers : existingUsers,
-    };
-  }
+  const targetedExisting = existingScope === "users" || existingScope === "attributes" || existingScope === "mixed";
+  const users = incomingUsers.length ? incomingUsers : (targetedExisting ? existingUsers : []);
+  const attrs = incomingAttrs.length ? incomingAttrs : (targetedExisting ? existingAttrs : []);
+  // Explicit empty arrays from client clear audience when provided.
+  const hasIncomingUsersKey = Array.isArray(targetUserIds);
+  const hasIncomingAttrsKey = Array.isArray(targetAttributeIds);
+  const resolvedUsers = hasIncomingUsersKey ? incomingUsers : users;
+  const resolvedAttrs = hasIncomingAttrsKey ? incomingAttrs : attrs;
+  const resolvedScope =
+    String(scope || "").toLowerCase() === "global" && !resolvedUsers.length && !resolvedAttrs.length
+      ? "global"
+      : resolveDashboardAudienceScope(resolvedUsers, resolvedAttrs);
 
   return {
-    scope: incomingUsers.length ? "users" : "global",
-    targetUserIds: incomingUsers.length ? incomingUsers : [],
+    scope: resolvedScope,
+    targetUserIds: resolvedUsers,
+    targetAttributeIds: resolvedAttrs,
   };
 }
 
@@ -1046,6 +1087,7 @@ export const saveDashboardDraftHandler = async (req, res) => {
     const dashboardJson = normalizeDashboardJson(req.body?.dashboard_json || {});
     const scope = String(req.body?.scope || "global").trim().toLowerCase();
     const targetUserIds = normalizeTargetUserIds(req.body?.target_user_ids);
+    const targetAttributeIds = normalizeAttributeIds(req.body?.target_attribute_ids);
     if (!dashboardJson.widgets.length) {
       return res.status(400).json({ success: false, message: "Dashboard widgets are required." });
     }
@@ -1053,10 +1095,15 @@ export const saveDashboardDraftHandler = async (req, res) => {
     const existing = await getDashboardConfigByKey(appKey, pageKey, dashboardKey, { publishedOnly: false });
     const { meta: existingMeta } = parseDashboardDocument(existing?.dashboard_json);
     const keepPublished = existingMeta?.published === true;
-    const { scope: resolvedScope, targetUserIds: resolvedTargetUserIds } = resolveDashboardScopeAndUsers({
+    const {
+      scope: resolvedScope,
+      targetUserIds: resolvedTargetUserIds,
+      targetAttributeIds: resolvedTargetAttributeIds,
+    } = resolveDashboardScopeAndAudience({
       dashboardKey,
       scope,
       targetUserIds,
+      targetAttributeIds,
       existingMeta,
     });
     const resolvedDefaultForUserIds = resolveDefaultForUserIds({
@@ -1065,7 +1112,13 @@ export const saveDashboardDraftHandler = async (req, res) => {
       existingMeta,
       targetUserIds: resolvedTargetUserIds,
     });
+    const resolvedDefaultForAttributeIds = normalizeAttributeIds(
+      req.body?.default_for_attribute_ids !== undefined
+        ? req.body.default_for_attribute_ids
+        : existingMeta?.defaultForAttributeIds || [],
+    ).filter((id) => !resolvedTargetAttributeIds.length || resolvedTargetAttributeIds.includes(id));
     await applyDashboardDefaultForUsers(appKey, pageKey, dashboardKey, resolvedDefaultForUserIds, req.user?.id ?? null);
+    await applyDashboardDefaultForAttributes(appKey, pageKey, dashboardKey, resolvedDefaultForAttributeIds, req.user?.id ?? null);
 
     const { widgets: normalizedWidgets, layoutPx: normalizedLayoutPx, layoutPxMobile: normalizedLayoutPxMobile } = remapDashboardWidgetIds(
       dashboardJson.widgets,
@@ -1080,7 +1133,9 @@ export const saveDashboardDraftHandler = async (req, res) => {
       dashboardName,
       scope: resolvedScope,
       targetUserIds: resolvedTargetUserIds,
+      targetAttributeIds: resolvedTargetAttributeIds,
       defaultForUserIds: resolvedDefaultForUserIds,
+      defaultForAttributeIds: resolvedDefaultForAttributeIds,
       dashboardJson: {
         ...dashboardJson,
         widgets: normalizedWidgets,
@@ -1106,16 +1161,22 @@ export const publishDashboardConfigHandler = async (req, res) => {
     const dashboardJson = normalizeDashboardJson(req.body?.dashboard_json || {});
     const scope = String(req.body?.scope || "global").trim().toLowerCase();
     const targetUserIds = normalizeTargetUserIds(req.body?.target_user_ids);
+    const targetAttributeIds = normalizeAttributeIds(req.body?.target_attribute_ids);
     if (!dashboardJson.widgets.length) {
       return res.status(400).json({ success: false, message: "Dashboard widgets are required." });
     }
     validateUrlWidgetsForPublish(dashboardJson.widgets);
     const existing = await getDashboardConfigByKey(appKey, pageKey, dashboardKey, { publishedOnly: false });
     const { meta: existingMeta } = parseDashboardDocument(existing?.dashboard_json || {});
-    const { scope: resolvedScope, targetUserIds: resolvedTargetUserIds } = resolveDashboardScopeAndUsers({
+    const {
+      scope: resolvedScope,
+      targetUserIds: resolvedTargetUserIds,
+      targetAttributeIds: resolvedTargetAttributeIds,
+    } = resolveDashboardScopeAndAudience({
       dashboardKey,
       scope,
       targetUserIds,
+      targetAttributeIds,
       existingMeta,
     });
     const resolvedDefaultForUserIds = resolveDefaultForUserIds({
@@ -1124,7 +1185,13 @@ export const publishDashboardConfigHandler = async (req, res) => {
       existingMeta,
       targetUserIds: resolvedTargetUserIds,
     });
+    const resolvedDefaultForAttributeIds = normalizeAttributeIds(
+      req.body?.default_for_attribute_ids !== undefined
+        ? req.body.default_for_attribute_ids
+        : existingMeta?.defaultForAttributeIds || [],
+    ).filter((id) => !resolvedTargetAttributeIds.length || resolvedTargetAttributeIds.includes(id));
     await applyDashboardDefaultForUsers(appKey, pageKey, dashboardKey, resolvedDefaultForUserIds, req.user?.id ?? null);
+    await applyDashboardDefaultForAttributes(appKey, pageKey, dashboardKey, resolvedDefaultForAttributeIds, req.user?.id ?? null);
     const { widgets: normalizedWidgets, layoutPx: normalizedLayoutPx, layoutPxMobile: normalizedLayoutPxMobile } = remapDashboardWidgetIds(
       dashboardJson.widgets,
       dashboardJson.layout_px,
@@ -1137,7 +1204,9 @@ export const publishDashboardConfigHandler = async (req, res) => {
       dashboardName,
       scope: resolvedScope,
       targetUserIds: resolvedTargetUserIds,
+      targetAttributeIds: resolvedTargetAttributeIds,
       defaultForUserIds: resolvedDefaultForUserIds,
+      defaultForAttributeIds: resolvedDefaultForAttributeIds,
       dashboardJson: {
         ...dashboardJson,
         widgets: normalizedWidgets,
@@ -1171,6 +1240,9 @@ export const unpublishDashboardConfigHandler = async (req, res) => {
       dashboardName: meta.dashboardName || dashboardKey,
       scope: meta.scope || "global",
       targetUserIds: meta.targetUserIds || [],
+      targetAttributeIds: meta.targetAttributeIds || [],
+      defaultForUserIds: meta.defaultForUserIds || [],
+      defaultForAttributeIds: meta.defaultForAttributeIds || [],
       dashboardJson: { version: doc.version || 1, widgets },
       actorId: req.user?.id ?? null,
       isPublished: false,
@@ -1214,12 +1286,15 @@ export const cloneDashboardToUsersHandler = async (req, res) => {
     const userIds = Array.isArray(req.body?.user_ids)
       ? req.body.user_ids.map((value) => Number(value)).filter((value) => Number.isInteger(value) && value > 0)
       : [];
-    if (!userIds.length) {
+    const attributeIds = normalizeAttributeIds(req.body?.attribute_ids || req.body?.target_attribute_ids || []);
+    const hasUsers = userIds.length > 0;
+    const hasAttributes = attributeIds.length > 0;
+    if (!hasUsers && !hasAttributes) {
       return res.status(400).json({
         success: false,
         message: cloneForAll
-          ? "No active users found to assign this clone."
-          : "Select at least one user for this clone.",
+          ? "No active users found to assign this clone. Or select attributes."
+          : "Select at least one user or one attribute for this clone.",
       });
     }
 
@@ -1250,20 +1325,27 @@ export const cloneDashboardToUsersHandler = async (req, res) => {
     });
     dashboardJson = { ...dashboardJson, widgets: normalizedWidgets };
 
-    const setAsDefault = Boolean(req.body?.set_as_default_for_users);
-    const defaultForUserIds = setAsDefault ? userIds : [];
+    const setAsDefault = Boolean(req.body?.set_as_default_for_users || req.body?.set_as_default);
+    const defaultForUserIds = setAsDefault && hasUsers ? userIds : [];
+    const defaultForAttributeIds = setAsDefault && hasAttributes ? attributeIds : [];
     if (defaultForUserIds.length) {
       await applyDashboardDefaultForUsers(appKey, pageKey, dashboardKey, defaultForUserIds, req.user?.id ?? null);
     }
+    if (defaultForAttributeIds.length) {
+      await applyDashboardDefaultForAttributes(appKey, pageKey, dashboardKey, defaultForAttributeIds, req.user?.id ?? null);
+    }
 
+    const scope = resolveDashboardAudienceScope(userIds, attributeIds);
     const row = await upsertDashboardConfig({
       appKey,
       pageKey,
       dashboardKey,
       dashboardName,
-      scope: "users",
+      scope,
       targetUserIds: userIds,
+      targetAttributeIds: attributeIds,
       defaultForUserIds,
+      defaultForAttributeIds,
       dashboardJson,
       actorId: req.user?.id ?? null,
       isPublished: true,
@@ -1274,7 +1356,9 @@ export const cloneDashboardToUsersHandler = async (req, res) => {
         id: row?.id,
         dashboard_key: dashboardKey,
         dashboard_name: dashboardName,
+        scope,
         target_user_ids: cloneForAll ? "all" : userIds,
+        target_attribute_ids: attributeIds,
       },
     });
   } catch (error) {
@@ -1303,6 +1387,8 @@ export const listDashboardConfigsHandler = async (req, res) => {
         scope: String(meta.scope || "global"),
         target_user_ids: Array.isArray(meta.targetUserIds) ? meta.targetUserIds : [],
         default_for_user_ids: Array.isArray(meta.defaultForUserIds) ? meta.defaultForUserIds : [],
+        target_attribute_ids: Array.isArray(meta.targetAttributeIds) ? meta.targetAttributeIds : [],
+        default_for_attribute_ids: Array.isArray(meta.defaultForAttributeIds) ? meta.defaultForAttributeIds : [],
         published: meta.published === true,
       });
     }
@@ -1371,13 +1457,14 @@ export const getUserDashboardsHandler = async (req, res) => {
       is_default: item.dashboardKey === defaultKey,
       scope: item.scope || "global",
       target_user_count: Number(item.targetUserCount) || 0,
+      target_attribute_count: Number(item.targetAttributeCount) || 0,
     }));
 
     res.json({
       success: true,
       data: {
         default_key: defaultKey,
-        has_clone_access: accessible.some((item) => item.scope === "users"),
+        has_clone_access: accessible.some((item) => item.scope === "users" || item.scope === "attributes" || item.scope === "mixed"),
         show_switcher: isSuperAdmin ? dashboards.length > 0 : dashboards.length > 1,
         dashboards,
       },
@@ -1493,17 +1580,15 @@ export const getDashboardWidgetsHandler = async (req, res) => {
       };
     };
 
-    const results = [];
-    for (const widget of dedupedVisible) {
+    // Same response shape as before — only change: run queries in parallel (was sequential).
+    const results = await mapWithConcurrency(dedupedVisible, LIVE_WIDGET_QUERY_CONCURRENCY, async (widget) => {
       try {
         if (widget.type === "heading" || widget.type === "section") {
-          results.push(toPublicWidget(widget, { data: [], error: null, has_query: false }));
-          continue;
+          return toPublicWidget(widget, { data: [], error: null, has_query: false });
         }
         const queryConfigured = isConfiguredWidgetQuery(widget.query);
         if (!queryConfigured) {
-          results.push(toPublicWidget(widget, { data: [], error: null, has_query: false }));
-          continue;
+          return toPublicWidget(widget, { data: [], error: null, has_query: false });
         }
         const widgetSource = normalizeDbSource(widget?.chart_config?.data_source || "ims_postgresql");
         const isHybridWidget = widget?.chart_config?.is_hybrid === true || widgetSource === "hybrid";
@@ -1524,15 +1609,15 @@ export const getDashboardWidgetsHandler = async (req, res) => {
           url_body: widget?.chart_config?.url_body,
           url_excluded_columns: widget?.chart_config?.url_excluded_columns,
         });
-        results.push(toPublicWidget(widget, { data: result.rows, error: null, has_query: true }));
+        return toPublicWidget(widget, { data: result.rows, error: null, has_query: true });
       } catch (error) {
-        results.push(toPublicWidget(widget, {
+        return toPublicWidget(widget, {
           data: [],
           error: error?.message || "Failed to load this widget.",
           has_query: true,
-        }));
+        });
       }
-    }
+    });
 
     // Only strip global IMS meta when something actually rendered. If every
     // IMS-backed widget failed and returned no rows, leave ims_meta so the

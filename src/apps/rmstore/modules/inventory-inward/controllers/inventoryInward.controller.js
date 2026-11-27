@@ -87,17 +87,8 @@ async function resolveCoilsForInward(uids, { editInUid = null } = {}) {
     const status = String(coil.status || "active").toLowerCase();
     const coilInUid = coil.in_uid != null ? Number(coil.in_uid) : null;
     const belongsToEditInward = editInUid != null && coilInUid === Number(editInUid);
-    const iprRejected = status === "rejected" && coil.ipr_uid != null;
-
-    if (status !== "active" && !iprRejected && !belongsToEditInward) {
-      if (status === "rejected") {
-        const rejectRef = coil.rm_uid != null ? `REJECT-${coil.rm_uid}` : null;
-        return {
-          error: rejectRef
-            ? `Coil ${uid} is held in RM Rejection (${rejectRef}). Send it from Store Out, not Store In.`
-            : `Coil ${uid} is held in RM Rejection. Send it from Store Out, not Store In.`,
-        };
-      }
+    // active + rejected (QC/IPR) OK for location; out blocked below
+    if (status !== "active" && status !== "rejected" && !belongsToEditInward) {
       return { error: `Coil ${uid} is not available. Its current status is ${status}.` };
     }
     if (coil.out_uid != null || status === "out") {
@@ -300,12 +291,10 @@ export const createInward = async (req, res) => {
     // Verify every coil is linked with a rack location — rollback on partial write
     const linked = await findCoils({ filters: { in_uid: row.in_uid }, limit: 5000 });
     const linkedRows = linked?.data || [];
-    const linkedActiveWithLoc = linkedRows.filter(
-      (c) =>
-        (String(c.status || "active").toLowerCase() === "active" || (String(c.status).toLowerCase() === "rejected" && c.ipr_uid != null)) &&
-        Number(c.in_uid) === Number(row.in_uid) &&
-        c.location_id != null
-    ).length;
+    const linkedActiveWithLoc = linkedRows.filter((c) => {
+      const st = String(c.status || "active").toLowerCase();
+      return (st === "active" || st === "rejected") && Number(c.in_uid) === Number(row.in_uid) && c.location_id != null;
+    }).length;
     if (linkedActiveWithLoc !== uids.length) {
       await clearCoilsForInward(row.in_uid, user);
       await softDeleteInward(row.in_uid, user);
@@ -462,12 +451,10 @@ export const updateInwardCtrl = async (req, res) => {
 
       const linkedAfter = await findCoils({ filters: { in_uid: id }, limit: 5000 });
       const linkedRows = linkedAfter?.data || [];
-      const linkedActiveWithLoc = linkedRows.filter(
-        (c) =>
-          (String(c.status || "active").toLowerCase() === "active" || (String(c.status).toLowerCase() === "rejected" && c.ipr_uid != null)) &&
-          Number(c.in_uid) === id &&
-          c.location_id != null
-      ).length;
+      const linkedActiveWithLoc = linkedRows.filter((c) => {
+        const st = String(c.status || "active").toLowerCase();
+        return (st === "active" || st === "rejected") && Number(c.in_uid) === id && c.location_id != null;
+      }).length;
       if (linkedActiveWithLoc !== uids.length) {
         return res.status(500).json({
           success: false,

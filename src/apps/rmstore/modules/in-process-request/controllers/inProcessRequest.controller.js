@@ -53,6 +53,7 @@ import { enrichIprWithMachineLabels } from "../../inventory-inward/utils/enrichI
 import { filterPrdRunJcBySearch, loadMappedItems, loadMappedPrdRunJc, slicePage, toPrdRunJcPickerRow } from "../../production/utils/erpItems.js";
 import { findApprovedFgItemsForRmWire, findApprovedProductionRowsLite, findProductions } from "../../production/models/productionMaster.model.js";
 import { enrichProductionRow, normalizeRmItemCodeKey, normalizeRmItems } from "../../production/utils/productionRmHelpers.js";
+import { findMachineShopFloorDifferentWireConflicts } from "../../issue-request/models/issueRequest.model.js";
 
 const MODULE = "rm_in_process_request";
 /** Same mod_type used when QC uploads are persisted to the central documents table. */
@@ -327,7 +328,6 @@ async function assertConsumeReassignRules(fields, user) {
   const jcByNo = new Map(
     (jcRows || []).map((row) => [toUpperTrim(row?.pjobcardno), row])
   );
-  const machineRowsCache = new Map();
 
   for (const line of reassignLines) {
     const coilUid = String(line.coil_no_uid || "").trim();
@@ -413,27 +413,16 @@ async function assertConsumeReassignRules(fields, user) {
       );
     }
 
-    const machineKey = toUpperTrim(targetMachine);
-    if (!machineRowsCache.has(machineKey)) {
-      const result = await findCoils({
-        filters: { shop_floor: true, macname: targetMachine },
-        page: 1,
-        limit: 2000,
-      });
-      machineRowsCache.set(machineKey, Array.isArray(result?.data) ? result.data : []);
-    }
-
-    const machineRows = machineRowsCache.get(machineKey) || [];
-    const conflict = machineRows.find((row) => {
-      const rowUid = String(row?.coil_no_uid || "").trim().toLowerCase();
-      if (rowUid && rowUid === String(coilUid || "").trim().toLowerCase()) return false;
-      const rowWire = toUpperTrim(row?.item_code);
-      return Boolean(rowWire && rowWire !== targetWireKey);
+    // Same effective JC/mac as Issue Request lock (reassign hops) — not Store Out source.
+    const wireHits = await findMachineShopFloorDifferentWireConflicts({
+      macname: targetMachine,
+      wireItemCode: targetWire,
+      excludeCoilUid: coilUid,
     });
-
-    if (conflict) {
-      const conflictWire = String(conflict?.item_code || "unknown");
-      const conflictJc = String(conflict?.pjobcardno || "unknown");
+    if (wireHits[0]) {
+      const hit = wireHits[0];
+      const conflictWire = String(hit.wires || "unknown");
+      const conflictJc = String(hit.pjobcardno || "unknown");
       throw Object.assign(
         new Error(
           `Machine ${targetMachine} already has another wire on shop floor (${conflictWire} · ${conflictJc}). Reassign allowed only when the machine has no other wire running.`

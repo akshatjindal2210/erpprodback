@@ -127,7 +127,15 @@ export const DB_TABLES = {
 
   purchase: [],
   /** Production application tables. */
-  production: ["prod_jc", "prod_plan", "prod_plan_manpower", "prod_entry", "prod_bin_manage"],
+  production: [
+    "prod_jc",
+    "prod_plan",
+    "prod_plan_mp",
+    "prod_plan_log",
+    "prod_plan_mp_log",
+    "prod_entry",
+    "prod_bin_manage",
+  ],
 
   /** Engineering application tables. */
   engineering: [

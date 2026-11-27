@@ -1,12 +1,12 @@
-/** ERP — `ERP_REQUESTED_DATA` + `mjcnewFilter` edit. Debug: console.log({ requestedData: ERP_REQUESTED_DATA, filter }). */
+/** Local JC numbers + mjcnew helpers. Live ERP sync commented — local only. */
 import dbQuery from "../../../../config/db/db.js";
 import { PRODUCTION_TABLES as T } from "../../../../config/db/dbTables.js";
-import { syncToErp } from "../../../core/lib/services/erpSync.js";
+// LIVE: uncomment when ERP ready
+// import { syncToErp } from "../../../core/lib/services/erpSync.js";
 import { fetchFromIMS, parseIndianFinancialYearBounds } from "../../../ims/lib/services/ims.service.js";
 import { formatPJobCardNo } from "./jobCard.config.js";
 import { parseProcessPlan } from "./processPlanStatus.js";
 
-/** IMS `requestedData` — name change sirf yahan */
 export const ERP_REQUESTED_DATA = "mjcnew";
 export const JC_SERIES_CODE = 30;
 export const ERP_ACC_CODE = 852;
@@ -39,7 +39,7 @@ export const mjcnewFilter = {
       type: "add",
       jobcardno: k.jobcardno,
       jcseriescode: k.jcseriescode,
-      pjobcardno: String(card.pjobcardno ?? "").trim() || formatPJobCardNo(card.type, k.jobcardno),
+      pjobcardno: String(card.pjobcardno ?? "").trim() || formatPJobCardNo(k.jcseriescode, k.jobcardno),
       jobcarddt: /^\d{4}-\d{2}-\d{2}$/.test(d) ? `${d}T00:00:00.000Z` : undefined,
       fyid: k.fyid,
       planqty,
@@ -71,18 +71,20 @@ export const mjcnewFilter = {
   },
 };
 
+/**
+ * Live mjcnew sync — OFF.
+ * Future: uncomment syncToErp import + body below; also uncomment create/update/delete
+ * ERP blocks in jobCard.controller.js (teeno saath).
+ */
 async function erpSync(filter) {
   if (!filter) return false;
-  const { type, ...data } = filter;
-  // DEBUG — remove when ERP add/delete verified
-  if (type === "add" || type === "delete") {
-    console.log(`[mjcnew ERP ${type}]`, JSON.stringify({ requestedData: ERP_REQUESTED_DATA, filter }, null, 2));
-  }
-  const ok = await syncToErp(type, data, ERP_REQUESTED_DATA);
-  if (type === "add" || type === "delete") {
-    console.log(`[mjcnew ERP ${type}] erpSynced=`, ok);
-  }
-  return ok;
+  // LIVE:
+  // const { type, ...data } = filter;
+  // console.log(`[mjcnew ERP ${type}]`, { requestedData: ERP_REQUESTED_DATA, filter });
+  // const ok = await syncToErp(type, data, ERP_REQUESTED_DATA);
+  // console.log(`[mjcnew ERP ${type}] erpSynced=`, ok);
+  // return ok;
+  return false;
 }
 
 export async function syncJobCardErpAdd(card, { acc_code } = {}) {

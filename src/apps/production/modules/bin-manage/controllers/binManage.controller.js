@@ -1,7 +1,7 @@
 import { auditUserName } from "../../../../core/lib/utils/auth/approval.js";
 import { logActivity } from "../../../../core/lib/utils/activity/logActivity.js";
 import { extractListParams } from "../../../../core/lib/utils/query/queryHelper.js";
-import { assignBin, assignBinLocation, getBinManage, listBinManage, relieveBin, scanBin, softDeleteBinManage, transferBin, updateBinManage } from "../models/binManage.model.js";
+import { assignBin, assignBinLocation, batchBinManage, binManageReportBins, binManageReportSummary, getBinManage, listBinManage, listBinManagePending, relieveBin, scanBin, softDeleteBinManage, transferBin, updateBinManage } from "../models/binManage.model.js";
 
 const ENTITY = "production_bin_manage";
 
@@ -9,6 +9,45 @@ const send = (res, err) => res.status(err.statusCode || 500).json({ success: fal
 
 const log = (req, action, entity_id, details, record = null) =>
   logActivity(req, { action, entity: ENTITY, entity_id: String(entity_id), details, record }).catch(() => {});
+
+export async function pending(req, res) {
+  try {
+    const params = extractListParams(req.body || {});
+    const data = await listBinManagePending({
+      page: params.page,
+      limit: params.limit,
+      search: params.search || req.body?.search || null,
+    });
+    return res.json({ success: true, ...data });
+  } catch (err) {
+    return send(res, err);
+  }
+}
+
+export async function reportSummary(req, res) {
+  try {
+    const data = await binManageReportSummary();
+    return res.json({ success: true, data });
+  } catch (err) {
+    return send(res, err);
+  }
+}
+
+export async function reportBins(req, res) {
+  try {
+    const params = extractListParams(req.body || {});
+    const pool = req.body?.filters?.pool ?? req.body?.pool ?? "all";
+    const data = await binManageReportBins({
+      page: params.page,
+      limit: params.limit,
+      pool,
+      search: params.search || req.body?.search || null,
+    });
+    return res.json({ success: true, ...data });
+  } catch (err) {
+    return send(res, err);
+  }
+}
 
 export async function list(req, res) {
   try {
@@ -78,6 +117,24 @@ export async function location(req, res) {
     const out = await assignBinLocation({ ...req.body, actor });
     log(req, "create", out.id, { type: "location", end_bin: out.end_bin, lid: out.lid }, out);
     return res.json({ success: true, data: out, toast_type: "success", message: "Location assigned." });
+  } catch (err) {
+    return send(res, err);
+  }
+}
+
+/** Many bins/locations in one form → one register row (Manage Tray style). */
+export async function batch(req, res) {
+  try {
+    const actor = auditUserName(req);
+    const out = await batchBinManage({ ...req.body, actor });
+    const n = Number(out?.line_count) || 0;
+    log(req, "create", out.id, { type: out.type, batch: true, line_count: n }, out);
+    return res.json({
+      success: true,
+      data: out,
+      toast_type: "success",
+      message: n > 1 ? `Saved ${n} lines · Register #${out.id}.` : "Saved.",
+    });
   } catch (err) {
     return send(res, err);
   }

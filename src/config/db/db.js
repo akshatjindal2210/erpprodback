@@ -87,6 +87,9 @@ const dbQuery = async (query, params = []) => {
     };
   } catch (err) {
     console.error("Query Error:", err.message);
+    if (String(err.message || "").includes("does not exist")) {
+      console.error("SQL:", String(query || "").replace(/\s+/g, " ").slice(0, 300));
+    }
     throw err;
   } finally {
     client.release();

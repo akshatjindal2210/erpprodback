@@ -1,4 +1,5 @@
 import dbQuery from "../../../../../../config/db/db.js";
+import { ensureColumnType } from "../../../../../../config/db/ensureDbColumns.js";
 import { PRODUCTION_TABLES as T } from "../../../../../../config/db/dbTables.js";
 
 /** prod_entry — docdt = entry date; shift_start/end = run datetime. */
@@ -27,7 +28,7 @@ export async function createProdEntryTable() {
       loose_qty      NUMERIC(12,2) DEFAULT 0,
       rej_qty        NUMERIC(12,2) DEFAULT 0,
       ok_qty         NUMERIC(12,2) DEFAULT 0,
-      bin            VARCHAR(50),
+      bin            TEXT,
       remark         TEXT,
       is_deleted     BOOLEAN DEFAULT false,
       created_by     TEXT,
@@ -41,4 +42,7 @@ export async function createProdEntryTable() {
     );
     CREATE INDEX IF NOT EXISTS prod_entry_docdt_idx ON ${T.ENTRY} (docdt);
   `);
+
+  // Multi-bin save: `PRD_A_1:35000, PRD_A_2:35000 → …` needs more than VARCHAR(50).
+  await ensureColumnType(dbQuery, T.ENTRY, "bin", "text");
 }

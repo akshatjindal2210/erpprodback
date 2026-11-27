@@ -269,10 +269,12 @@ function collectQcDocuments(checks) {
 
 async function loadIprRejectionDocs(coil) {
   const iprUid = coil?.ipr_uid != null ? Number(coil.ipr_uid) : null;
-  if (!Number.isFinite(iprUid) || iprUid <= 0) return [];
+  if (!Number.isFinite(iprUid) || iprUid <= 0) return { docs: [], reason: null };
 
   const ipr = await findInProcessRequest(iprUid);
-  if (!ipr || normalizeRequestType(ipr.request_type) !== IPR_REQUEST_TYPE.REJECTION) return [];
+  if (!ipr || normalizeRequestType(ipr.request_type) !== IPR_REQUEST_TYPE.REJECTION) {
+    return { docs: [], reason: null };
+  }
 
   const docs = [];
   (ipr.attachments || []).forEach((raw, i) => {
@@ -286,7 +288,18 @@ async function loadIprRejectionDocs(coil) {
     });
     if (d) docs.push(d);
   });
-  return docs;
+  return { docs, reason: String(ipr.reason || "").trim() || null };
+}
+
+/** First non-empty: IPR → rejection register → QC failure_reason. */
+function pickReportReason(coil, qcChecks = [], iprReason = null) {
+  const qc = (qcChecks || []).find((c) => String(c?.failure_reason || "").trim());
+  return (
+    String(iprReason || "").trim() ||
+    String(coil?.rejection_reason || "").trim() ||
+    String(qc?.failure_reason || "").trim() ||
+    null
+  );
 }
 
 /**
@@ -323,14 +336,17 @@ export async function loadCoilFinderReportData(coil_no_uid, existingCoil = null)
   const coil = existingCoil || (await findCoilByUid(uid));
   if (!coil) return null;
 
-  const [qcChecks, iprDocs, stickerDocs] = await Promise.all([
+  const [qcChecks, iprPack, stickerDocs] = await Promise.all([
     loadQcChecks(coil),
     loadIprRejectionDocs(coil),
     loadStickerDocs(coil),
   ]);
-  const coilForDetails = attachReportQtyCoils(coil, qcChecks);
+  const coilForDetails = {
+    ...attachReportQtyCoils(coil, qcChecks),
+    report_reason: pickReportReason(coil, qcChecks, iprPack.reason),
+  };
   const details = buildCoilDetailRows(coilForDetails);
-  const documents = [...iprDocs, ...collectQcDocuments(qcChecks), ...stickerDocs];
+  const documents = [...(iprPack.docs || []), ...collectQcDocuments(qcChecks), ...stickerDocs];
 
   return { coil: coilForDetails, details, qcChecks, documents };
 }

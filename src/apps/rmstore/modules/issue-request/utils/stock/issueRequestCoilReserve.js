@@ -322,7 +322,7 @@ export function assertMrnLevelFifo(
  */
 export async function assertIssueRequestCoilsAvailable(
   jobCards = [],
-  { excludeIssueUid = null, client = null } = {}
+  { excludeIssueUid = null, client = null, skipRmQtyCap = false } = {}
 ) {
   const cards = Array.isArray(jobCards) ? jobCards : [];
   if (!cards.length) return;
@@ -373,7 +373,7 @@ export async function assertIssueRequestCoilsAvailable(
       rmWeight > 0 ? Math.max(0, Math.round((rmWeight - alreadyIssued) * 1000) / 1000) : null;
     const coils = Array.isArray(jc?.coils) ? jc.coils : [];
 
-    if (remainingRm != null && remainingRm <= 0) {
+    if (!skipRmQtyCap && remainingRm != null && remainingRm <= 0) {
       throw Object.assign(
         new Error(
           `Required RM weight (${rmWeight}) is already issued for job card ${pjobcardno}.` +
@@ -394,14 +394,13 @@ export async function assertIssueRequestCoilsAvailable(
       });
     }
 
-    // Typed dispatch ≤ remaining required; coil total (issue_qty) may overshoot
     const dispatchQty =
       Number.isFinite(dispatchRaw) && dispatchRaw > 0
         ? dispatchRaw
-        : remainingRm != null && issueQty > remainingRm + 1e-9
+        : !skipRmQtyCap && remainingRm != null && issueQty > remainingRm + 1e-9
           ? remainingRm
           : issueQty;
-    if (remainingRm != null && dispatchQty > remainingRm + 1e-9) {
+    if (!skipRmQtyCap && remainingRm != null && dispatchQty > remainingRm + 1e-9) {
       throw Object.assign(
         new Error(
           `Dispatch qty cannot exceed required RM (${remainingRm}) for job card ${pjobcardno}.` +
@@ -446,7 +445,7 @@ export async function assertIssueRequestCoilsAvailable(
     }
 
     const pool = await getPool(jc);
-    const fifoTarget = dispatchQty > 0 ? dispatchQty : issueQty;
+    const fifoTarget = skipRmQtyCap || !(dispatchQty > 0) ? issueQty : dispatchQty;
     const fifoStart = String(jc?.fifo_start_mrn_uid || "").trim() || null;
     if (!assertMrnLevelFifo(pool, coils, fifoTarget, pickedInRequest, fifoStart)) {
       throw Object.assign(

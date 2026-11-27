@@ -14,7 +14,7 @@ import { canonicalCode } from "../../../../ims/lib/utils/erp-api/lookup/imsLooku
 import { SHORTAGE_LIST_TYPES, fromDateSql } from "../shortage.config.js";
 import { PRODUCTION_GROUP_NAME } from "../../../lib/config/groupFilter.js";
 import { enrichShortageRows } from "../controllers/shortage.controller.js";
-import { loadPrimeProcesses, shortageFullyApprovedSql, JOB_CARD_TYPE } from "../../jc/models/jobCard.model.js";
+import { loadPrimeProcesses, shortageFullyApprovedSql, JC_SERIES } from "../../jc/models/jobCard.model.js";
 import { rmItemMap } from "../../../../rmstore/modules/production/utils/erpItems.js";
 import { RMSTORE_TABLES as R } from "../../../../../config/db/dbTables.js";
 import { issueQtyKg } from "../../jc/jobCard.config.js";
@@ -46,16 +46,33 @@ export function primeStatusOf(row) {
 /* ───────────────────────── Scope ───────────────────────── */
 
 /** Shortage on an authorized job card (ims_shortage.docno = jc.docno). */
-export function shortageOnAuthorizedJobCardSql(alias = "s", type = JOB_CARD_TYPE.JC) {
+export function shortageOnAuthorizedJobCardSql(alias = "s", jcseriescode = JC_SERIES.JC) {
   return `EXISTS (
     SELECT 1 FROM ${PRODUCTION_TABLES.JC} jc
-    WHERE jc.is_deleted = false AND jc.type = ${Number(type)} AND jc.approved = true
+    WHERE jc.is_deleted = false AND jc.jcseriescode = ${Number(jcseriescode) || JC_SERIES.JC} AND jc.approved = true
       AND ${alias}.docno = jc.docno
   )`;
 }
 
-/** Latest JC per prime → sets job_card_no from pjobcardno (Pending hides when set). */
-export async function attachOpenJobCardNo(groups = [], type = JOB_CARD_TYPE.JC) {
+/**
+ * Shortage already tied to a numbered JC (pjobcardno set) — Running/Hold/etc.
+ * Maintain Pending must exclude these so qty / New use only open stub lines.
+ */
+export function shortageOnNumberedJobCardSql(alias = "s", jcseriescode = JC_SERIES.JC) {
+  return `EXISTS (
+    SELECT 1 FROM ${PRODUCTION_TABLES.JC} jc
+    WHERE jc.is_deleted = false
+      AND jc.jcseriescode = ${Number(jcseriescode) || JC_SERIES.JC}
+      AND ${alias}.docno = jc.docno
+      AND NULLIF(TRIM(COALESCE(jc.pjobcardno, '')), '') IS NOT NULL
+  )`;
+}
+
+/**
+ * Prefer open stub (no pjobcardno) for Pending → New; else latest numbered JC.
+ * Sets job_card_no only when pjobcardno exists (FE hides those from Pending).
+ */
+export async function attachOpenJobCardNo(groups = [], jcseriescode = JC_SERIES.JC) {
   const primes = [...new Set(groups.map((g) => Number(g.prime_key || g.id)).filter(Boolean))];
   if (!primes.length) return;
   const rows = await dbQuery(
@@ -64,13 +81,15 @@ export async function attachOpenJobCardNo(groups = [], type = JOB_CARD_TYPE.JC) 
               SELECT 1 FROM ${PRODUCTION_TABLES.PLAN} p WHERE p.pjobcardno = jc.pjobcardno
             ) AS jc_has_plan
      FROM ${PRODUCTION_TABLES.JC} jc
-     WHERE jc.is_deleted = false AND jc.type = $1 AND jc.itemdcode = ANY($2::int[])
+     WHERE jc.is_deleted = false AND jc.jcseriescode = $1 AND jc.itemdcode = ANY($2::int[])
        AND EXISTS (
          SELECT 1 FROM ${IMS_TABLES.SHORTAGE} s
          WHERE s.docno = jc.docno AND s.is_accepted = true AND COALESCE(s.is_deleted, false) = false
        )
-     ORDER BY jc.itemdcode, jc.docno DESC`,
-    [Number(type), primes]
+     ORDER BY jc.itemdcode,
+       CASE WHEN NULLIF(TRIM(COALESCE(jc.pjobcardno, '')), '') IS NULL THEN 0 ELSE 1 END,
+       jc.docno DESC`,
+    [Number(jcseriescode) || JC_SERIES.JC, primes]
   );
   const byPrime = new Map((rows || []).map((r) => [Number(r.itemdcode), r]));
   for (const g of groups) {

@@ -8,13 +8,13 @@ import { auditUserName } from "../../../../core/lib/utils/auth/approval.js";
 import { logActivity } from "../../../../core/lib/utils/activity/logActivity.js";
 import { getImsMapsSafe, canonicalCode } from "../../../../ims/lib/utils/erp-api/lookup/imsLookup.js";
 import { assignErpNumbersToJobCard, checkPrimeAndFinish, deleteSiblingOpenStubs, findJobCard, findJobCardByShortageIds, findPrimeProcess, hardDeleteJobCard, updateJobCard } from "../models/jobCard.model.js";
-import { jobCardHasPlan, saveJobCardPlan } from "../../plan/models/plan.model.js";
-import { listPlanningTableRows } from "../../plan/controllers/plan.controller.helpers.js";
+import { holdAllPlanLines, jobCardHasPlan, saveJobCardPlan } from "../../plan/models/plan.model.js";
+import { listPlanningTableRows } from "../../plan/services/plan.service.js";
 import { calcJobCardProductionTime, estimateProductionForItem } from "../jobCardProductionTime.js";
 import { findPlans, PROCESS_TYPE } from "../../../../engineering/modules/item-process/models/itemProcess.model.js";
-import { attachOpenJobCardNo, attachRmWireFromPrimeProcess, attachRmWireFromProduction, groupByPrimeItem, loadProductionShortages, shortageOnAuthorizedJobCardSql, slimJobCardPendingGroup } from "../../shortage/utils/primeItemShortage.js";
+import { attachOpenJobCardNo, attachRmWireFromPrimeProcess, attachRmWireFromProduction, groupByPrimeItem, loadProductionShortages, shortageOnAuthorizedJobCardSql, shortageOnNumberedJobCardSql, slimJobCardPendingGroup } from "../../shortage/utils/primeItemShortage.js";
 import { attachTooling, toolingOf } from "../../shortage/models/primeTooling.model.js";
-import { formatPJobCardNo, JOB_CARD_TYPE_DEFAULT } from "../jobCard.config.js";
+import { formatPJobCardNo, statusCodeFromLabel } from "../jobCard.config.js";
 import { ERP_ACC_CODE, JC_SERIES_CODE, nextJobcardno, resolveFyidForJobCard, syncJobCardErpAdd, syncJobCardErpDelete, syncJobCardErpUpdate } from "../jobCardErp.js";
 import { statusMapFromPicks, stripPlanStatuses } from "../processPlanStatus.js";
 import { assertApproveRequiresProcessPlan, assertMaintainJobcardToolingIfRequired, assertUsable, buildProcessPlan, buildUpdateResponseMessage, enrichJobCardDrawerRow, httpError, idList, isSuperAdminUser, loadRegisterList, loadRegisterPickerList, parseApprovedFilter, parseIdList, parseJobcardnoOverride, prepareJobCardUpdate, toCardRows, toDocno } from "./jobCard.controller.helpers.js";
@@ -66,7 +66,12 @@ export const getJobCardById = async (req, res) => {
     data.process_tooling = rmGroup.process_tooling;
     data.tooling = toolingOf(row.tooling_approved);
     data.production_time = await estimateProductionForItem(row.itemdcode, data.qty, data.process_plan || []);
-    data.plan_rows = await listPlanningTableRows(docno);
+    const planPack = await listPlanningTableRows(docno);
+    const plans = planPack.process_plans || {};
+    data.plan_rows = (planPack.data || []).map((r) => ({
+      ...r,
+      process_plan: plans[String(r.pjobcardno || "").trim()] || [],
+    }));
     return res.json({ success: true, data });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message || "Failed to load job card." });
@@ -94,7 +99,19 @@ export const createJobCard = async (req, res) => {
         : { approved: false, approved_by: null, approved_at: null };
 
     if (!existing) {
-      return res.status(400).json({ success: false, message: "Accept the prime item in Pending Shortage first." });
+      return res.status(400).json({
+        success: false,
+        message: "Accept the prime item in Pending Shortage first.",
+      });
+    }
+
+    const existingStatus = String(existing.status || "").trim().toLowerCase();
+    if (["running", "hold", "complete"].includes(existingStatus)) {
+      return res.status(409).json({
+        success: false,
+        message: `Job card ${existing.pjobcardno || existing.docno} is already ${existing.status}. Open Maintain Job Card from the new shortage stub (new qty only) — do not add onto this started card.`,
+        code: "JC_ALREADY_STARTED",
+      });
     }
 
     if (processPlan.length > 0) {
@@ -128,6 +145,7 @@ export const createJobCard = async (req, res) => {
 
       const remarks = String(req.body?.remarks ?? "").trim() || null;
       const status = processPlan?.length ? "Planning" : "Pending";
+      const status_code = statusCodeFromLabel(status);
       const shortageTotal = rows.reduce((s, r) => s + (Number(r.qty) || 0), 0);
       const planqtyOverride = req.body?.planqty;
       const planqty =
@@ -165,7 +183,7 @@ export const createJobCard = async (req, res) => {
       let erpSynced = false;
       const accCode = req.body?.acc_code ?? ERP_ACC_CODE;
 
-      // --- ERP mjcnew (TEST: poora if/else comment = ERP nahi, sirf neeche DB save) ---
+      // --- LIVE ERP mjcnew (create) — uncomment with update/delete + jobCardErp erpSync ---
       // if (hasPlan && !hadPlan) {
       //   const ok = await syncJobCardErpAdd(erpPayload, { acc_code: accCode });
       //   if (!ok) throw httpError(502, ERP_SAVE_FAIL);
@@ -181,6 +199,7 @@ export const createJobCard = async (req, res) => {
         existing.docno,
         {
           status,
+          status_code,
           remarks,
           planqty,
           updated_by: user,
@@ -197,7 +216,9 @@ export const createJobCard = async (req, res) => {
       return { saved, erpSynced };
     });
 
-    const { saved: card, erpSynced } = cardResult;
+    const { saved: created, erpSynced } = cardResult;
+    // After commit — plan rollup may have changed status / status_code.
+    const card = (await findJobCard(created.docno)) || created;
     await logActivity(req, { action: "create", entity: ENTITY, entity_id: card.docno, appType: "production", record: card });
     const [data] = await toCardRows([card]);
     const primeStages = await findPrimeProcess(primeKey);
@@ -256,8 +277,7 @@ export const updateJobCardById = async (req, res) => {
 
       const accCode = req.body?.acc_code ?? ERP_ACC_CODE;
 
-      // --- ERP mjcnew (TEST: poora if/else comment = ERP nahi, sirf neeche DB save) ---
-      // Keep in sync with create/delete — all three ON for Live, all three commented for Test.
+      // --- LIVE ERP mjcnew (update) — uncomment with create/delete + jobCardErp erpSync ---
       // if (hasPlanNow && !hadPlan) {
       //   const ok = await syncJobCardErpAdd({ ...draft, process_plan: planNow }, { acc_code: accCode });
       //   if (!ok) throw httpError(502, ERP_SAVE_FAIL);
@@ -272,16 +292,26 @@ export const updateJobCardById = async (req, res) => {
       const row = Object.keys(fields).length ? await updateJobCard(docno, fields, client) : draft;
       if (String(row?.pjobcardno || "").trim()) {
         const by = auditUserName(req) || "System";
+        const holdJc = fields.status === "Hold" || Number(fields.status_code) === 4;
         await saveJobCardPlan(
           { ...row, updated_by: row.updated_by || by },
-          { client, planStages: nextPlan !== undefined ? nextPlan : null, statusOverrides, by }
+          {
+            client,
+            planStages: nextPlan !== undefined ? nextPlan : null,
+            // Hold on JC wins over SA machine picks for this save.
+            statusOverrides: holdJc ? null : statusOverrides,
+            by,
+          }
         );
+        if (holdJc) await holdAllPlanLines(row.pjobcardno, client, by);
         await deleteSiblingOpenStubs(row.docno, row.itemdcode, client);
       }
       return row;
     });
 
-    const [data] = await toCardRows([updated]);
+    // After commit — plan rollup / hold may have changed status / status_code.
+    const fresh = (await findJobCard(docno)) || updated;
+    const [data] = await toCardRows([fresh]);
     await logActivity(req, { action: "update", entity: ENTITY, entity_id: docno, appType: "production", record: data });
 
     const message = buildUpdateResponseMessage({ softOpsChange, hasBusinessChanges, fields, processDiffs });
@@ -317,7 +347,7 @@ export const deleteJobCardById = async (req, res) => {
     const onErp = Number(existing.jobcardno) > 0 && Number(existing.fyid) > 0;
     let erpSynced = false;
 
-    // --- ERP mjcnew delete (TEST: niche 3 lines comment = ERP nahi, sirf neeche DB delete) ---
+    // --- LIVE ERP mjcnew (delete) — uncomment with create/update + jobCardErp erpSync ---
     // if (onErp) {
     //   if (!(Number(existing.itemdcode) > 0)) {
     //     throw httpError(400, "Job card is on ERP but itemdcode is missing — cannot delete on ERP.");
@@ -354,7 +384,7 @@ export const getSuggestedErpJobcardno = async (req, res) => {
     const fyid = await resolveFyidForJobCard(jobcarddt, req.body?.fyid);
     const jcseriescode = JC_SERIES_CODE;
     const jobcardno = await nextJobcardno(jcseriescode, fyid);
-    const pjobcardno = formatPJobCardNo(JOB_CARD_TYPE_DEFAULT, jobcardno);
+    const pjobcardno = formatPJobCardNo(jcseriescode, jobcardno);
     return res.json({ success: true, data: { jobcardno, pjobcardno, jcseriescode, fyid, jobcarddt } });
   } catch (err) {
     return res.status(err.statusCode || 500).json({
@@ -366,8 +396,12 @@ export const getSuggestedErpJobcardno = async (req, res) => {
 
 export const getPendingShortageForJobCard = async (req, res) => {
   try {
-    // Keep accepted groups visible after JC save — Pending tab Edit/Delete (Register authorize filter removed).
-    const rows = await loadProductionShortages(["(s.is_accepted IS NULL OR s.is_accepted = true)"]);
+    // Pending + accepted that are NOT already on a numbered JC (Running/Hold/Complete).
+    // New shortage after a Running JC → only the new open-stub qty shows here (not old qty).
+    const rows = await loadProductionShortages([
+      "(s.is_accepted IS NULL OR s.is_accepted = true)",
+      `NOT (${shortageOnNumberedJobCardSql("s")})`,
+    ]);
     const grouped = groupByPrimeItem(rows);
     const data = grouped.map(slimJobCardPendingGroup);
     await attachOpenJobCardNo(data);

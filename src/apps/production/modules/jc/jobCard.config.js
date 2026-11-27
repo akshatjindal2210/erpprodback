@@ -1,28 +1,59 @@
 /**
  * Job Card No — the ONE place to change it.
- *   pjobcardno = formatPJobCardNo(type, jobcardno)   e.g. JC-14130 · 2C-14129 (ERP jobcardno)
+ *   pjobcardno = formatPJobCardNo(jcseriescode, jobcardno)  e.g. JC-14130 · 2C-14129
  *   docno        = internal PK; JC_START = first docno when migrating old numbering
+ *
+ * Series (prod_jc.jcseriescode) — not a separate type column:
+ *   30 = JC | 31 = 2C
  */
 export const JC_PREFIX = "JC-";
 export const JC_PAD = 6;
 export const JC_START = 1;
 
-/**
- * prod_job_card.type — add more as needed; default is JC.
- *   jc = 0 | 2c = 1 | …
- */
-export const JOB_CARD_TYPE = { JC: 0, TWO_C: 1 };
-export const JOB_CARD_TYPE_KEY = {
-  [JOB_CARD_TYPE.JC]: "jc",
-  [JOB_CARD_TYPE.TWO_C]: "2c",
+export const JC_SERIES = { JC: 30, TWO_C: 31 };
+export const JC_SERIES_DEFAULT = JC_SERIES.JC;
+export const JC_SERIES_KEY = {
+  [JC_SERIES.JC]: "jc",
+  [JC_SERIES.TWO_C]: "2c",
 };
-export const JOB_CARD_TYPE_DEFAULT = JOB_CARD_TYPE.JC;
+
+/** prod_jc.status_code ↔ status label (table shows status; logic uses status_code). */
+export const JOB_CARD_STATUS_CODE = {
+  PENDING: 1,
+  PLANNING: 2,
+  RUNNING: 3,
+  HOLD: 4,
+  COMPLETE: 5,
+};
+
+export const JOB_CARD_STATUS_BY_CODE = {
+  [JOB_CARD_STATUS_CODE.PENDING]: "Pending",
+  [JOB_CARD_STATUS_CODE.PLANNING]: "Planning",
+  [JOB_CARD_STATUS_CODE.RUNNING]: "Running",
+  [JOB_CARD_STATUS_CODE.HOLD]: "Hold",
+  [JOB_CARD_STATUS_CODE.COMPLETE]: "Complete",
+};
+
+export const JOB_CARD_STATUSES = Object.values(JOB_CARD_STATUS_BY_CODE);
+
+export function statusLabelFromCode(code) {
+  return JOB_CARD_STATUS_BY_CODE[Number(code)] || "Pending";
+}
+
+export function statusCodeFromLabel(label) {
+  const map = { pending: 1, planning: 2, running: 3, hold: 4, complete: 5 };
+  return map[String(label || "").trim().toLowerCase()] || 1;
+}
+
+export function seriesKey(jcseriescode) {
+  return JC_SERIES_KEY[Number(jcseriescode)] || "jc";
+}
 
 /** ERP mjcnew pjobcardno — e.g. JC-14211, 2C-14129. */
-export function formatPJobCardNo(type, jobcardno) {
+export function formatPJobCardNo(jcseriescode, jobcardno) {
   const n = Number(jobcardno);
   if (!Number.isFinite(n) || n <= 0) return null;
-  if (Number(type) === JOB_CARD_TYPE.TWO_C) return `2C-${n}`;
+  if (Number(jcseriescode) === JC_SERIES.TWO_C) return `2C-${n}`;
   return `JC-${n}`;
 }
 

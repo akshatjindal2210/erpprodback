@@ -70,7 +70,9 @@ export const OTHER_TABLE_TO_MODULE = {
   hrms_deduction: "hrms_deduction",
   prod_jc: "production_job_card",
   prod_plan: "production_planning",
-  prod_plan_manpower: "production_planning",
+  prod_plan_mp: "production_planning",
+  prod_plan_log: "production_planning",
+  prod_plan_mp_log: "production_planning",
   prod_entry: "production_entry",
   prod_bin_manage: "production_bin_manage",
   // Tooling approval on prod_jc (legacy prod_shortage dropped)

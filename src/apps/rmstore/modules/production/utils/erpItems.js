@@ -259,31 +259,32 @@ export function slicePage(rows, page = 1, limit = 1000) {
   };
 }
 
-// 4. DB Snapshot Resolver
-export async function resolveProductionSnapshot(item_dcode, rm_items = []) {
-  const [prodRows, rmMap] = await Promise.all([fgItemRows(), rmItemMap()]);
-  const prod = prodRows.find((r) => String(r.itemdcode) === String(item_dcode));
-
-  const mappedRm = rm_items
+/** dcode list/objects → live IMS code + desc. */
+export async function labelRmItemsLive(rm_items = []) {
+  const map = await rmItemMap();
+  return (Array.isArray(rm_items) ? rm_items : [])
     .map((rm) => {
-      const dcode = rm?.rm_item_dcode ?? rm?.itemdcode ?? rm;
-      const rm_item_dcode = Number(dcode);
-      if (!Number.isFinite(rm_item_dcode) || rm_item_dcode <= 0) return null;
-      const found = rmMap.get(canonicalCode(rm_item_dcode));
+      const d = Number(rm?.rm_item_dcode ?? rm?.itemdcode ?? rm);
+      if (!(d > 0)) return null;
+      const live = map.get(canonicalCode(d));
       return {
-        rm_item_dcode,
-        rm_item_code: found?.item_code || rm?.rm_item_code || "",
-        rm_item_desc: found?.item_desc || rm?.rm_item_desc || "",
+        rm_item_dcode: d,
+        rm_item_code: live?.item_code || rm?.rm_item_code || "",
+        rm_item_desc: live?.item_desc ?? rm?.rm_item_desc ?? null,
       };
     })
     .filter(Boolean);
+}
 
+// 4. DB Snapshot Resolver
+export async function resolveProductionSnapshot(item_dcode, rm_items = []) {
+  const [prodRows, mappedRm] = await Promise.all([fgItemRows(), labelRmItemsLive(rm_items)]);
+  const prod = prodRows.find((r) => String(r.itemdcode) === String(item_dcode));
   if (!mappedRm.length) {
     const err = new Error("At least one valid RM item is required.");
     err.statusCode = 400;
     throw err;
   }
-
   return {
     item_dcode: Number(item_dcode),
     item_code: prod?.item_code || "",
@@ -352,11 +353,15 @@ export async function labelStageRm(stages = [], rmMap = null) {
   const map = rmMap || (await rmItemMap());
   return stages.map((st) => ({
     ...st,
-    processes: st.processes.map((p) => ({
+    processes: (st.processes || []).map((p) => ({
       ...p,
-      rm_items: p.rm_items.map((r) => {
+      rm_items: (Array.isArray(p.rm_items) ? p.rm_items : []).map((r) => {
         const live = map.get(canonicalCode(r.rm_item_dcode));
-        return { ...r, rm_item_code: live?.item_code || `RM ${r.rm_item_dcode}`, rm_item_desc: live?.item_desc ?? null };
+        return {
+          ...r,
+          rm_item_code: live?.item_code || r.rm_item_code || `RM ${r.rm_item_dcode}`,
+          rm_item_desc: live?.item_desc ?? r.rm_item_desc ?? null,
+        };
       }),
     })),
   }));
