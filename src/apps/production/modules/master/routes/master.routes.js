@@ -7,7 +7,7 @@ const router = express.Router();
 
 const ITEM_HELPER_ACCESS = [
   { moduleName: "production_master", actions: "view" },
-  { moduleName: "production_shortage", actions: ["view", "add", "edit", "authorize"] },
+  { moduleName: "production_job_card", actions: ["view", "add", "edit", "authorize"] },
 ];
 
 router.post("/items/list", authenticate, accessControl("production_master", "view"), getItems);

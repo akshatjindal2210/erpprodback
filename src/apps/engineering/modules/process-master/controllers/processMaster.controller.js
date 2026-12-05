@@ -9,7 +9,7 @@ import { getCrudModuleConfig } from "../../../../core/lib/config/crud/crudModule
 import { extractListParams, sanitizeFilters } from "../../../../core/lib/utils/query/queryHelper.js";
 import { sanitizeSearch } from "../../../../core/lib/utils/helper/helper.js";
 import { applyApprovalWorkflow, auditUserName, normalizeApprovedInput, applyApprovalUpdateFields, prepareUpdateByRules } from "../../../../core/lib/utils/auth/approval.js";
-import { assertWithinEditDays } from "../../../../core/lib/utils/auth/permissionDays.js";
+import { assertSplitEditAuthorize, assertWithinEditDays } from "../../../../core/lib/utils/auth/permissionDays.js";
 import { parsePositiveIntId } from "../../../../core/lib/utils/query/parseId.js";
 import logger from "../../../../core/lib/utils/logging/logger.js";
 import { assertErpSync, nextErpMasterCode } from "../../../../core/lib/services/erpSync.js";
@@ -113,6 +113,11 @@ export const createProcess = handle("create", async (req, res) => {
 
   await assertUniqueName(procname, parent_id);
 
+  if (normalizeApprovedInput(body.approved) === true) {
+    const denied = assertSplitEditAuthorize(req, { approving: true });
+    if (denied) return res.status(denied.status).json({ success: false, message: denied.message });
+  }
+
   const proccode = await nextErpMasterCode("mstproc");
   if (!proccode) {
     return res.status(502).json({ success: false, message: "Could not assign process code for ERP." });
@@ -184,6 +189,12 @@ export const updateProcess = handle("update", async (req, res) => {
   if (!hasChanges && !moved && approved === undefined) {
     return res.status(400).json({ success: false, message: "No fields to update" });
   }
+
+  const denied = assertSplitEditAuthorize(req, {
+    business: hasChanges || moved,
+    approving: approved === true,
+  });
+  if (denied) return res.status(denied.status).json({ success: false, message: denied.message });
 
   applyApprovalUpdateFields({
     req,

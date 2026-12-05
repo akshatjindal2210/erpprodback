@@ -1,7 +1,7 @@
 /**
  * Prime Item helpers — used by Shortage → Prime Item tab and Maintain Job Card.
  *
- * ims_shortage.is_accepted: NULL = Pending | TRUE = Accepted | FALSE = Rejected
+ * ims_shortage.status: 1 Approved = Production pending · 4 Accepted · 2 Rejected · 3 Cancelled (hidden)
  *
  * Prime item is NOT stored in the DB. It comes from the IMS item master (item → primitemdcode),
  * so the flow is:
@@ -14,33 +14,48 @@ import { canonicalCode } from "../../../../ims/lib/utils/erp-api/lookup/imsLooku
 import { SHORTAGE_LIST_TYPES, fromDateSql } from "../shortage.config.js";
 import { PRODUCTION_GROUP_NAME } from "../../../lib/config/groupFilter.js";
 import { enrichShortageRows } from "../controllers/shortage.controller.js";
-import { loadPrimeProcesses, shortageFullyApprovedSql, JC_SERIES } from "../../jc/models/jobCard.model.js";
+import { loadPrimeProcesses, JC_SERIES } from "../../jc/models/jobCard.model.js";
 import { rmItemMap } from "../../../../rmstore/modules/production/utils/erpItems.js";
-import { RMSTORE_TABLES as R } from "../../../../../config/db/dbTables.js";
+import { planRmByPrimeItems } from "../../../../engineering/modules/item-process/models/itemProcess.model.js";
 import { issueQtyKg } from "../../jc/jobCard.config.js";
+import { SHORTAGE_STATUS, latestRemarkText } from "../../../../ims/modules/shortage/shortageStatus.js";
+import { storeQtyByRmItemDcodes } from "../../../../rmstore/modules/issue-request/utils/stock/issueRequestCoilReserve.js";
 
 /* ───────────────────────── Status ───────────────────────── */
 
 export const PRIME_STATUSES = ["pending", "accepted", "rejected"];
 
+/**
+ * Production queue from numeric `status` — `a` = column prefix ("s." or "").
+ * Pending = IMS Approved (1). Accepted = Production Accepted (4). Rejected = 2.
+ * Cancelled (3) is not shown in Production.
+ */
 const STATUS_SQL = {
-  pending: "is_accepted IS NULL",
-  accepted: "is_accepted = true",
-  rejected: "is_accepted = false",
+  pending: (a) => `${a}status = ${SHORTAGE_STATUS.APPROVED}`,
+  accepted: (a) => `${a}status = ${SHORTAGE_STATUS.ACCEPTED}`,
+  rejected: (a) => `${a}status = ${SHORTAGE_STATUS.REJECTED}`,
 };
 
-/** "pending" → "s.is_accepted IS NULL". Pass alias "" for UPDATE statements. */
+/** "pending" → "s.status = 1". Pass alias "" for UPDATE statements. */
 export function primeStatusSql(status, alias = "s") {
   const key = status === "approved" ? "accepted" : status;
-  const sql = STATUS_SQL[key] || STATUS_SQL.pending;
-  return alias ? `${alias}.${sql}` : sql;
+  return (STATUS_SQL[key] || STATUS_SQL.pending)(alias ? `${alias}.` : "");
 }
 
-/** Row status from is_accepted: NULL → pending, true → accepted, false → rejected. */
+/**
+ * Row → Production bucket from numeric status.
+ * Must match `primeStatusSql` / Accept:
+ *   pending  = IMS Approved (1) only — status 0 (IMS Action Pending) is NOT Production pending
+ *   accepted = 4 · rejected = 2 · cancelled = 3 (hidden)
+ */
 export function primeStatusOf(row) {
-  if (row?.is_accepted === true) return "accepted";
-  if (row?.is_accepted === false) return "rejected";
-  return "pending";
+  const code = Number(row?.status);
+  if (code === SHORTAGE_STATUS.APPROVED) return "pending";
+  if (code === SHORTAGE_STATUS.ACCEPTED) return "accepted";
+  if (code === SHORTAGE_STATUS.REJECTED) return "rejected";
+  if (code === SHORTAGE_STATUS.CANCELLED) return "cancelled";
+  // status 0 (IMS Pending) / unknown — not shown on Production Prime / New Shortage
+  return "ims_pending";
 }
 
 /* ───────────────────────── Scope ───────────────────────── */
@@ -84,7 +99,7 @@ export async function attachOpenJobCardNo(groups = [], jcseriescode = JC_SERIES.
      WHERE jc.is_deleted = false AND jc.jcseriescode = $1 AND jc.itemdcode = ANY($2::int[])
        AND EXISTS (
          SELECT 1 FROM ${IMS_TABLES.SHORTAGE} s
-         WHERE s.docno = jc.docno AND s.is_accepted = true AND COALESCE(s.is_deleted, false) = false
+         WHERE s.docno = jc.docno AND s.status = ${SHORTAGE_STATUS.ACCEPTED} AND COALESCE(s.is_deleted, false) = false
        )
      ORDER BY jc.itemdcode,
        CASE WHEN NULLIF(TRIM(COALESCE(jc.pjobcardno, '')), '') IS NULL THEN 0 ELSE 1 END,
@@ -119,9 +134,10 @@ export function isProductionScopeRow(row) {
  * Production shortage rows + IMS details.
  * `where` = extra SQL conditions, e.g. [primeStatusSql("pending")].
  *
- * Each returned row has: id, itemdcode, qty, type, month, is_accepted, accepted_remark, ...
+ * Each returned row has: id, itemdcode, qty, type, month, status, remarks, ...
  *   + from IMS: item_code, item_desc, primitemdcode, primitem_code, primitemdesc, gweight
  *   + weight_kg = Issue Qty = (gweight × qty) + 10%
+ *   + accepted_remark = latest remarks text (Maintain JC UI field name)
  */
 export async function loadProductionShortages(where = []) {
   const conditions = [
@@ -133,7 +149,7 @@ export async function loadProductionShortages(where = []) {
   ];
 
   const rows = await dbQuery(
-    `SELECT s.id, s.itemdcode, s.itemcode, s.grpname, s.type, s.qty, s.month, s.remarks, s.approved, s.is_accepted, s.accepted_remark, s.created_by, s.created_at
+    `SELECT s.id, s.itemdcode, s.itemcode, s.grpname, s.type, s.qty, s.month, s.remarks, s.status, s.approved, s.created_by, s.created_at
      FROM ${IMS_TABLES.SHORTAGE} s
      WHERE ${conditions.join(" AND ")}
      ORDER BY s.id DESC`,
@@ -184,8 +200,12 @@ export function groupByPrimeItem(rows = []) {
     result.push(group);
   }
 
-  // 3) sort by prime item code (HN013, HN014 …)
-  result.sort((a, b) => compareCode(a.prime_item_code, b.prime_item_code));
+  // 3) newest shortage first (max child id), then prime code
+  result.sort((a, b) => {
+    const idDiff = (Number(b.latest_id) || 0) - (Number(a.latest_id) || 0);
+    if (idDiff) return idDiff;
+    return compareCode(a.prime_item_code, b.prime_item_code);
+  });
 
   return result;
 }
@@ -220,9 +240,21 @@ function fillGroupTotals(group) {
   group.item_count = group.items.length;
   group.item_codes = group.items.map((it) => it.item_code).filter(Boolean);
 
-  // All entries are approved / rejected together, so normally there is one remark.
-  const remarks = children.map((c) => String(c.accepted_remark ?? "").trim()).filter(Boolean);
+  const remarks = children.map((c) => latestRemarkText(c.remarks)).filter(Boolean);
   group.accepted_remark = [...new Set(remarks)].join(" | ") || null;
+
+  // Newest line in the group — drives New Shortage list order (top = latest).
+  let latestId = 0;
+  let latestAt = null;
+  for (const c of children) {
+    const id = Number(c.id) || 0;
+    if (id >= latestId) {
+      latestId = id;
+      latestAt = c.created_at ?? latestAt;
+    }
+  }
+  group.latest_id = latestId || null;
+  group.created_at = latestAt;
 }
 
 /** Same item's entries added together → [{ item_code: "HN013", qty: 10000, weight_kg, ... }]. Prime item first. */
@@ -282,6 +314,7 @@ function slimPrimeTotals(group) {
 }
 
 export function slimShortageChild(row) {
+  const status = Number(row.status);
   return compact({
     id: row.id,
     itemdcode: row.itemdcode,
@@ -292,8 +325,9 @@ export function slimShortageChild(row) {
     month: row.month ?? null,
     weight_kg: row.weight_kg ?? null,
     item_weight: row.item_weight ?? null,
+    status: Number.isFinite(status) ? status : null,
     remarks: row.remarks ?? null,
-    accepted_remark: row.accepted_remark ?? null,
+    accepted_remark: latestRemarkText(row.remarks) || null,
     created_by: row.created_by ?? null,
     created_at: row.created_at ?? null,
   });
@@ -318,6 +352,8 @@ export function slimPrimeGroup(group, { id, status } = {}) {
       })
     ),
     status,
+    latest_id: group.latest_id ?? null,
+    created_at: group.created_at ?? null,
   });
 }
 
@@ -334,7 +370,7 @@ export async function loadPrimeItemChildren(primeKey, status) {
 /** Maintain Job Card pending — Tooling-sized row + ids for create. */
 export function slimJobCardPendingGroup(group) {
   const children = group.children ?? [];
-  const allAccepted = children.length > 0 && children.every((c) => c.is_accepted === true);
+  const allAccepted = children.length > 0 && children.every((c) => Number(c.status) === SHORTAGE_STATUS.ACCEPTED);
   return compact({
     ...slimPrimeTotals(group),
     id: String(group.prime_key),
@@ -346,6 +382,8 @@ export function slimJobCardPendingGroup(group) {
     job_card_no: group.job_card_no ?? null,
     docno: group.docno ?? null,
     jc_has_plan: group.jc_has_plan ?? false,
+    latest_id: group.latest_id ?? null,
+    created_at: group.created_at ?? null,
   });
 }
 
@@ -370,10 +408,8 @@ export async function attachRmWireFromPrimeProcess(groups = [], { wireList = fal
   if (wireList) {
     [rmMap, defaultRmByPrime] = await Promise.all([
       rmItemMap(),
-      dbQuery(
-        `SELECT item_dcode, rm_items FROM ${R.MASTER_PRODUCTION} WHERE item_dcode = ANY($1::int[]) AND is_deleted = false`,
-        [keys]
-      ).then((prodRows) => new Map(prodRows.map((r) => [Number(r.item_dcode), Array.isArray(r.rm_items) ? r.rm_items : []]))),
+      // Eng `rm_items` first; old master only if eng empty (same as Item RM Store).
+      planRmByPrimeItems(keys, null, { storeFallback: true }),
     ]);
   }
 
@@ -410,7 +446,8 @@ export async function attachRmWireFromPrimeProcess(groups = [], { wireList = fal
 }
 
 /**
- * Shortage → Prime Item (view): RM wire list from RM Store Production master for the prime item.
+ * Shortage / Maintain JC list: RM wire from Engineering `eng_item_process.rm_items`
+ * (storeFallback = old master only when eng empty — same as Item RM Store).
  */
 /** @param setRmFlag — when false, only `rm_wire_items` + `production_rm` (Job Card drawer); leaves `rm` for process attach. */
 export async function attachRmWireFromProduction(groups = [], { wireList = true, setRmFlag = true } = {}) {
@@ -419,31 +456,31 @@ export async function attachRmWireFromProduction(groups = [], { wireList = true,
   const keys = [...new Set(groups.map((g) => Number(g.prime_key)).filter(Boolean))];
   if (!keys.length) return;
 
-  const prodRows = await dbQuery(
-    `SELECT item_dcode, rm_items FROM ${R.MASTER_PRODUCTION} WHERE item_dcode = ANY($1::int[]) AND is_deleted = false`,
-    [keys]
-  );
-  const byPrime = new Map(prodRows.map((r) => [Number(r.item_dcode), Array.isArray(r.rm_items) ? r.rm_items : []]));
-
+  const byPrime = await planRmByPrimeItems(keys, null, { storeFallback: true });
   const rmMap = wireList ? await rmItemMap() : null;
 
   for (const g of groups) {
     const key = Number(g.prime_key);
-    if (!byPrime.has(key)) {
+    const rmList = byPrime.get(key) || [];
+    if (!rmList.length) {
       if (setRmFlag) g.rm = null;
       else g.production_rm = null;
-      if (wireList) g.rm_wire_items = [];
+      g.rm_wire_items = [];
       continue;
     }
     if (wireList) {
-      g.rm_wire_items = dedupeRmWireItems(mapProductionRmItems(byPrime.get(key), rmMap));
+      g.rm_wire_items = dedupeRmWireItems(mapProductionRmItems(rmList, rmMap));
       const hasWire = g.rm_wire_items.length > 0;
       if (setRmFlag) g.rm = hasWire;
       else g.production_rm = hasWire;
-    } else if (setRmFlag) {
-      g.rm = (byPrime.get(key) || []).length > 0;
     } else {
-      g.production_rm = (byPrime.get(key) || []).length > 0;
+      // No name map — keep rm_wire_items empty (drawer shows Yes/No from `rm`).
+      // `_rm_dcodes` feeds Required/Available; stripped after attach.
+      const dcodes = uniqPositiveInts(rmList.map((x) => x.rm_item_dcode));
+      g.rm_wire_items = [];
+      g._rm_dcodes = dcodes;
+      if (setRmFlag) g.rm = dcodes.length > 0;
+      else g.production_rm = dcodes.length > 0;
     }
   }
 }
@@ -453,12 +490,106 @@ export async function attachRmWireFromProduction(groups = [], { wireList = true,
 function mapProductionRmItems(rmList, rmMap) {
   return (rmList || [])
     .map((rm) => {
+      const dcode = Number(rm.rm_item_dcode);
       const live = rmMap.get(canonicalCode(rm.rm_item_dcode));
       const rm_item_code = live?.item_code || rm.rm_item_code || null;
       if (!rm_item_code) return null;
-      return { rm_item_code, rm_item_desc: live?.item_desc ?? rm.rm_item_desc ?? null };
+      return {
+        rm_item_dcode: Number.isFinite(dcode) && dcode > 0 ? dcode : null,
+        rm_item_code,
+        rm_item_desc: live?.item_desc ?? rm.rm_item_desc ?? null,
+      };
     })
     .filter(Boolean);
+}
+
+function uniqPositiveInts(vals = []) {
+  return [...new Set(vals.map(Number).filter((n) => Number.isFinite(n) && n > 0))];
+}
+
+function primeKeyOfRow(row) {
+  return Number(row?.prime_key ?? row?.prime_item_dcode ?? row?.itemdcode);
+}
+
+/** Plan RM first, else wire-list / internal `_rm_dcodes` on the row. */
+function rmDcodesFromRow(row) {
+  const fromPlan = [];
+  for (const s of row?.process_plan || []) {
+    fromPlan.push(...(s.rm_item_dcodes || []), ...(s.rm_items || []).map((r) => r.rm_item_dcode));
+  }
+  const planIds = uniqPositiveInts(fromPlan);
+  if (planIds.length) return planIds;
+  const fromWire = uniqPositiveInts(
+    (row?.rm_wire_items || []).map((w) => (typeof w === "object" ? w?.rm_item_dcode : null))
+  );
+  if (fromWire.length) return fromWire;
+  return uniqPositiveInts(row?._rm_dcodes || []);
+}
+
+function rmRequiredKg(row) {
+  if (row.total_weight_kg != null && Number.isFinite(Number(row.total_weight_kg))) {
+    return +Number(row.total_weight_kg).toFixed(3);
+  }
+  return issueQtyKg(row.gweight, Number(row.total_qty ?? row.qty ?? row.planqty));
+}
+
+/**
+ * List API fields (FE only displays):
+ *   rm_required_kg  — (gweight × qty) + 10% when rm === true; else null
+ *   rm_available_kg — issuable store KG for that RM; else null
+ */
+export async function attachRmRequiredAvailable(rows = []) {
+  if (!rows.length) return;
+
+  try {
+    for (const row of rows) {
+      row.rm_required_kg = row.rm === true ? rmRequiredKg(row) : null;
+      row.rm_available_kg = null;
+    }
+
+    const active = rows.filter((r) => r.rm === true);
+    if (!active.length) return;
+
+    const idsByRow = new Map();
+    const allIds = new Set();
+    const needEng = [];
+
+    for (const row of active) {
+      const ids = rmDcodesFromRow(row);
+      if (ids.length) {
+        idsByRow.set(row, ids);
+        for (const id of ids) allIds.add(id);
+      } else {
+        needEng.push(row);
+      }
+    }
+
+    // Only re-query eng when wire attach left no dcodes (avoids duplicate planRmByPrimeItems).
+    if (needEng.length) {
+      const primeKeys = uniqPositiveInts(needEng.map(primeKeyOfRow));
+      const engByPrime = primeKeys.length
+        ? await planRmByPrimeItems(primeKeys, null, { storeFallback: true })
+        : new Map();
+      for (const row of needEng) {
+        const eng = engByPrime.get(primeKeyOfRow(row)) || [];
+        const ids = uniqPositiveInts(eng.map((x) => x.rm_item_dcode));
+        idsByRow.set(row, ids);
+        for (const id of ids) allIds.add(id);
+      }
+    }
+    if (!allIds.size) return;
+
+    const store = await storeQtyByRmItemDcodes([...allIds]);
+    for (const row of active) {
+      const ids = idsByRow.get(row) || [];
+      if (!ids.length || ids.some((id) => store[id] == null)) continue;
+      row.rm_available_kg = +ids.reduce((sum, id) => sum + (Number(store[id]) || 0), 0).toFixed(3);
+    }
+  } catch {
+    // Available stays null — list still returns Required.
+  } finally {
+    for (const row of rows) delete row._rm_dcodes;
+  }
 }
 
 function dedupeRmWireItems(items) {

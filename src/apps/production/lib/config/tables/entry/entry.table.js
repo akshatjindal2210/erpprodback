@@ -1,48 +1,58 @@
 import dbQuery from "../../../../../../config/db/db.js";
-import { ensureColumnType } from "../../../../../../config/db/ensureDbColumns.js";
 import { PRODUCTION_TABLES as T } from "../../../../../../config/db/dbTables.js";
+import { dropColumnsIfExist } from "../../../../../../config/db/ensureDbColumns.js";
 
-/** prod_entry — docdt = entry date; shift_start/end = run datetime. */
+/**
+ * prod_entry — final short schema (CREATE only).
+ * Live renames → migrations/v5.2.10/prodEntryTrayBinBackfill.js
+ *
+ * rproc/nproc · opid/opname · qcid/qcname · tqty/pqty/lqty/rqty/oqty · i4qty
+ * audit: userc/datec · usere/datee · usera/datea
+ * delete = hard DELETE (history in prod_entry_log)
+ */
+
 export async function createProdEntryTable() {
   await dbQuery(`
     CREATE TABLE IF NOT EXISTS ${T.ENTRY} (
-      docno          SERIAL PRIMARY KEY,
-      docdt          DATE NOT NULL,
-      dept           SMALLINT NOT NULL DEFAULT 0,
-      jc             VARCHAR(30),
-      itemdcode      INTEGER,
-      shift          SMALLINT NOT NULL,
-      shift_start    TIMESTAMP,
-      shift_end      TIMESTAMP,
-      run_proc       INTEGER,
-      next_proc      INTEGER,
-      operator_id    VARCHAR(200),
-      operator       TEXT,
-      qc_person_id   VARCHAR(50),
-      qc_person      VARCHAR(100),
-      machine        INTEGER NOT NULL,
-      cavity         VARCHAR(50),
-      cycle          INTEGER,
-      target_qty     NUMERIC(12,2) DEFAULT 0,
-      prd_qty        NUMERIC(12,2) DEFAULT 0,
-      loose_qty      NUMERIC(12,2) DEFAULT 0,
-      rej_qty        NUMERIC(12,2) DEFAULT 0,
-      ok_qty         NUMERIC(12,2) DEFAULT 0,
-      bin            TEXT,
-      remark         TEXT,
-      is_deleted     BOOLEAN DEFAULT false,
-      created_by     TEXT,
-      created_at     TIMESTAMP DEFAULT NOW(),
-      updated_by     TEXT,
-      updated_at     TIMESTAMP,
-      approved_by    TEXT,
-      approved_at    TIMESTAMP,
-      deleted_by     TEXT,
-      deleted_at     TIMESTAMP
+      docno       SERIAL PRIMARY KEY,
+      docdt       DATE NOT NULL,
+      dept        SMALLINT NOT NULL DEFAULT 0,
+      pjobcardno  VARCHAR(30),
+      itemdcode   INTEGER,
+      shift       SMALLINT NOT NULL,
+      starttime   TIMESTAMP,
+      endtime     TIMESTAMP,
+      rproc       INTEGER,
+      nproc       INTEGER,
+      opid        VARCHAR(200),
+      opname      TEXT,
+      qcid        VARCHAR(50),
+      qcname      VARCHAR(100),
+      machine     INTEGER NOT NULL,
+      cavity      VARCHAR(50),
+      cycle       INTEGER,
+      tqty        NUMERIC(12,2) DEFAULT 0,
+      pqty        NUMERIC(12,2) DEFAULT 0,
+      lqty        NUMERIC(12,2) DEFAULT 0,
+      rqty        NUMERIC(12,2) DEFAULT 0,
+      oqty        NUMERIC(12,2) DEFAULT 0,
+      i4qty       NUMERIC(12,2) DEFAULT 0,
+      inbin       TEXT,
+      outbin      TEXT,
+      remark      TEXT,
+      userc       TEXT,
+      datec       TIMESTAMP DEFAULT NOW(),
+      usere       TEXT,
+      datee       TIMESTAMP,
+      usera       TEXT,
+      datea       TIMESTAMP
     );
+
     CREATE INDEX IF NOT EXISTS prod_entry_docdt_idx ON ${T.ENTRY} (docdt);
+    CREATE INDEX IF NOT EXISTS prod_entry_pjc_idx ON ${T.ENTRY} (pjobcardno) WHERE pjobcardno IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS prod_entry_datec_idx ON ${T.ENTRY} (datec DESC);
   `);
 
-  // Multi-bin save: `PRD_A_1:35000, PRD_A_2:35000 → …` needs more than VARCHAR(50).
-  await ensureColumnType(dbQuery, T.ENTRY, "bin", "text");
+  // Drop legacy soft-delete columns if present on older DBs.
+  await dropColumnsIfExist(dbQuery, T.ENTRY, ["is_deleted", "userd", "dated"]);
 }

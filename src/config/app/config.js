@@ -102,6 +102,11 @@ const config = {
     url: process.env.WA_API_URL || "http://192.168.1.100:3200/send/wa",
     timeoutMs: 15000,
   },
+  /** Industry 4.0 qty — POST /data/40data (requestedData: maccount). Env: ERP_I4_API_URL */
+  industry40Api: {
+    url: process.env.ERP_I4_API_URL || "http://192.168.1.100:3200/data/40data",
+    timeoutMs: 60000,
+  },
   /**
    * CL Task — when frequent masters spawn daily instances (IST hour 0–23).
    * Set CL_CLONE_ALLOWED_HOUR=13 → cron at 13:00 IST (+ catch-up).

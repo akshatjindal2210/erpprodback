@@ -239,6 +239,50 @@ export async function buildAvailableCoilsForIssue({
   };
 }
 
+/**
+ * Batch issuable store KG for many RM item dcodes (Maintain Job Card list).
+ * Same pool as `buildAvailableCoilsForIssue`, but:
+ *   - reserved / out-draft maps loaded once
+ *   - coils fetched in 2 queries (stored + coil area) for all dcodes
+ * Never throws — failed RM → null so the list API stays up.
+ */
+export async function storeQtyByRmItemDcodes(dcodes = []) {
+  const ids = [...new Set((dcodes || []).map(Number).filter((n) => Number.isFinite(n) && n > 0))];
+  const out = Object.fromEntries(ids.map((id) => [id, 0]));
+  if (!ids.length) return out;
+
+  try {
+    const [reservedRows, outSet, stored, unassigned] = await Promise.all([
+      findReservedCoilsFromRequests({}),
+      findOutDraftReservedCoilUids(),
+      fetchAllCoils({ stored: true, status: "active", item_dcode_list: ids }),
+      fetchAllCoils({ coil_area: true, status: "active", item_dcode_list: ids }),
+    ]);
+    const reservedMap = reservedMaps(reservedRows);
+    const draftSet = outSet instanceof Set ? outSet : new Set();
+
+    const byUid = new Map();
+    for (const c of [...(stored || []), ...(unassigned || [])]) {
+      const key = String(c?.coil_no_uid || "").toLowerCase();
+      if (!key || byUid.has(key)) continue;
+      byUid.set(key, c);
+    }
+
+    for (const id of ids) out[id] = 0;
+    for (const c of byUid.values()) {
+      if (!isCoilEligibleForIssueRequest(c)) continue;
+      const uid = String(c.coil_no_uid || "").toLowerCase();
+      if (reservedMap.has(uid) || draftSet.has(uid)) continue;
+      const dcode = Number(c.item_dcode);
+      if (!Number.isFinite(dcode) || !(dcode in out)) continue;
+      out[dcode] = +((Number(out[dcode]) || 0) + (Number(c.qty) || 0)).toFixed(3);
+    }
+    return out;
+  } catch {
+    return Object.fromEntries(ids.map((id) => [id, null]));
+  }
+}
+
 const qtyClose = (a, b) => Math.abs(Number(a) - Number(b)) <= 0.001;
 
 /** Packing / MRN key for IMS-style FIFO (FIFO at MRN, any coil within). */

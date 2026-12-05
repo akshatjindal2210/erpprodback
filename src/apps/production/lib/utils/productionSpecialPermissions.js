@@ -37,6 +37,13 @@ export function hasCalendarMpTodayPermission(user) {
   return Boolean(perms?.calendar_mp_today);
 }
 
+/** Special: Production Entry on last completed JC. Super admin always. */
+export function hasPeCompletedJcPermission(user) {
+  if (isProductionSuperAdminUser(user)) return true;
+  const perms = parseProductionSpecialPermissions(user);
+  return Boolean(perms?.pe_completed_jc);
+}
+
 /**
  * Calendar MP mutate by date:
  *   · super_admin → past + today + future

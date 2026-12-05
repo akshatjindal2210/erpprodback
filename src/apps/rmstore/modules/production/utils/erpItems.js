@@ -2,6 +2,7 @@ import dbQuery from "../../../../../config/db/db.js";
 import { IMS_TABLES, PRODUCTION_TABLES } from "../../../../../config/db/dbTables.js";
 import { fetchFromIMS } from "../../../../ims/lib/services/ims.service.js";
 import { getImsMapsSafe, canonicalCode } from "../../../../ims/lib/utils/erp-api/lookup/imsLookup.js";
+import { shortageNotCancelledSql } from "../../../../ims/modules/shortage/shortageStatus.js";
 import { enrichProductionRow, normalizeRmItems } from "./productionRmHelpers.js";
 import { issueQtyKg } from "../../../../production/modules/jc/jobCard.config.js";
 
@@ -29,6 +30,17 @@ async function fgItemRows() {
   const rows = await loadMappedItems("prdprimitem");
   masterCache.fg = { loadedAt: Date.now(), data: rows };
   return rows;
+}
+
+/** item_dcode → live FG code and description (IMS). */
+export async function fgLabelMap() {
+  const map = new Map();
+  for (const r of await fgItemRows()) {
+    const key = canonicalCode(r.itemdcode);
+    if (!key) continue;
+    map.set(key, { item_code: r.item_code ?? "", item_desc: r.itemdesc ?? "" });
+  }
+  return map;
 }
 
 // 1. Data Loaders & Mappers
@@ -73,7 +85,8 @@ async function enrichPrdRunJcFromProdJobCards(erpRows = []) {
     const lines = docnos.length
       ? await dbQuery(
           `SELECT docno, itemdcode, qty FROM ${IMS_TABLES.SHORTAGE}
-           WHERE docno = ANY($1::int[]) AND COALESCE(is_deleted, false) = false`,
+           WHERE docno = ANY($1::int[]) AND COALESCE(is_deleted, false) = false
+             AND ${shortageNotCancelledSql()}`,
           [docnos]
         )
       : [];
@@ -368,7 +381,7 @@ export async function labelStageRm(stages = [], rmMap = null) {
 }
 
 export async function mergeProductionSnapshot(base, prod, cache = null) {
-  const key = String(prod?.production_id ?? prod?.item_dcode ?? "");
+  const key = String(prod?.item_dcode ?? "");
   if (cache?.has(key)) return cache.get(key);
   try {
     const f = await resolveProductionSnapshot(prod.item_dcode, prod.rm_items ?? base.rm_items);

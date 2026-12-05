@@ -16,10 +16,29 @@ export function permissionDiffDaysFromDate(createdAt) {
 }
 
 /**
- * @returns {{ status: number, message: string } | null} error payload or null if allowed
+ * Edit and Authorize are separate. A user may have only one of them.
+ * Business field changes need Edit. Setting approved needs Authorize.
+ * @returns {{ status: number, message: string } | null}
+ */
+export function assertSplitEditAuthorize(req, { business = false, approving = false } = {}) {
+  if (isSuperAdminReq(req)) return null;
+  if (business && !req?.permission?.can_edit) {
+    return { status: 403, message: "Edit permission required." };
+  }
+  if (approving && !req?.permission?.can_authorize) {
+    return { status: 403, message: "Authorize permission required." };
+  }
+  return null;
+}
+
+/**
+ * Edit-day cap. Skipped when the user has no Edit flag (Authorize-only is not blocked).
+ * @returns {{ status: number, message: string } | null}
  */
 export function assertWithinEditDays(req, createdAt, label = "edit") {
   if (isSuperAdminReq(req)) return null;
+  // Day cap belongs to Edit. Authorize-only must not be blocked by a leftover edit-day number.
+  if (!req?.permission?.can_edit) return null;
   const days = Number(req.permission?.can_edit_days) || 0;
   if (days <= 0) return null;
   const diff = permissionDiffDaysFromDate(createdAt);

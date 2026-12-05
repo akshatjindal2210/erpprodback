@@ -29,6 +29,7 @@ async function refreshUserPermissionCache(userId) {
       user_id: targetId,
       permissions: cleaned,
       app_access: freshAppAccess,
+      special_permissions: user?.special_permissions ?? {},
       attribute_ids: Array.isArray(user?.attribute_ids) ? user.attribute_ids.map(Number).filter((n) => n > 0) : [],
       attribute_machine_scope: await userAttributeMachineScope(targetId),
     });

@@ -296,11 +296,15 @@ export const findAttributePermissionRowsForUser = async (userId) => {
     .filter(Boolean);
 };
 
-const PLANNING_MODULE = "production_planning";
+const PLANNING_VIEW_MODULES = [
+  "production_sequence",
+  "production_manpower",
+  "production_table",
+];
 
 /**
- * Attribute user without manual Production Planning view → board only shows matching machines.
- * Manual module view (user_permissions.can_view) → full machine list.
+ * Attribute user without manual Planning sub-page view → synthetic view + attribute machine scope.
+ * Manual view on Sequence / Manpower / Table → not attribute-scoped for grant purposes.
  */
 export const userAttributeMachineScope = async (userId) => {
   const uid = Number(userId);
@@ -309,13 +313,15 @@ export const userAttributeMachineScope = async (userId) => {
   const ids = Array.isArray(row?.attribute_ids) ? row.attribute_ids.map(Number).filter((n) => n > 0) : [];
   if (!ids.length) return false;
   const direct = await findUserPermissions(uid);
-  const hasManualView = (direct || []).some((p) => p.module_name === PLANNING_MODULE && !!p.can_view);
+  const hasManualView = (direct || []).some(
+    (p) => PLANNING_VIEW_MODULES.includes(p.module_name) && !!p.can_view
+  );
   return !hasManualView;
 };
 
 /**
  * Attribute-only shop-floor users (no manual Planning view checkbox):
- * grant Production Planning view so board/calendar opens; machine list stays attribute-scoped.
+ * grant Sequence + Manpower + Table view so board/manpower/table open; machine list stays attribute-scoped.
  * Requires stored Production app access — do not open Production for unrelated attributes.
  */
 async function withAttributePlanningView(perms, userId) {
@@ -323,36 +329,46 @@ async function withAttributePlanningView(perms, userId) {
   const appAccess = await findUserAppAccess(userId);
   if (!appAccess?.production) return perms;
 
-  const idx = perms.findIndex((p) => p.module_name === PLANNING_MODULE);
-  if (idx >= 0) {
-    if (perms[idx].can_view) return perms;
-    const next = perms.slice();
-    next[idx] = { ...next[idx], can_view: true };
-    return next;
+  const ensureView = async (moduleName, list) => {
+    const idx = list.findIndex((p) => p.module_name === moduleName);
+    if (idx >= 0) {
+      if (list[idx].can_view) return list;
+      const next = list.slice();
+      next[idx] = { ...next[idx], can_view: true };
+      return next;
+    }
+    const [mod] = await dbQuery(
+      `SELECT m.id AS module_id, m.name AS module_name, m.label AS module_label, m.app_type AS module_app_type, m.is_active AS module_is_active
+       FROM ${MODULES_TABLE} m
+       WHERE m.name = $1
+       LIMIT 1`,
+      [moduleName]
+    );
+    if (!mod) return list;
+    return [
+      ...list,
+      {
+        module_id: mod.module_id,
+        module_name: mod.module_name,
+        module_label: mod.module_label,
+        module_app_type: mod.module_app_type,
+        module_is_active: mod.module_is_active !== false,
+        can_view: true,
+        can_view_days: 0,
+        can_add: false,
+        can_edit: false,
+        can_edit_days: 0,
+        can_delete: false,
+        can_authorize: false,
+      },
+    ];
+  };
+
+  let next = perms;
+  for (const name of ["production_sequence", "production_manpower", "production_table"]) {
+    next = await ensureView(name, next);
   }
-
-  const [mod] = await dbQuery(
-    `SELECT m.id AS module_id, m.name AS module_name, m.label AS module_label, m.app_type AS module_app_type, m.is_active AS module_is_active
-     FROM ${MODULES_TABLE} m
-     WHERE m.name = $1
-     LIMIT 1`,
-    [PLANNING_MODULE]
-  );
-  if (!mod) return perms;
-
-  return [
-    ...perms,
-    cleanPermissionMap({
-      ...mod,
-      can_view: true,
-      can_view_days: 0,
-      can_add: false,
-      can_edit: false,
-      can_edit_days: 0,
-      can_delete: false,
-      can_authorize: false,
-    }),
-  ];
+  return next;
 }
 
 /** Effective permissions = direct user permissions merged with assigned attributes. */

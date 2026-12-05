@@ -1,7 +1,8 @@
 ﻿import dbQuery, { withTransaction } from "../../../../../config/db/db.js";
-import { IMS_TABLES, PRODUCTION_TABLES as T } from "../../../../../config/db/dbTables.js";
+import { ENGINEERING_TABLES as E, IMS_TABLES, PRODUCTION_TABLES as T } from "../../../../../config/db/dbTables.js";
 import { BIN_TYPE_SQL } from "../../../../ims/modules/tray/config/trayTypes.js";
 import { normalizeTrayScanCode } from "../../../../ims/modules/tray/utils/trayScanParse.js";
+import { canonicalCode, getImsMapsSafe } from "../../../../ims/lib/utils/erp-api/lookup/imsLookup.js";
 
 const TM = IMS_TABLES.TRAY_MASTER;
 const TYPES = new Set(["assign", "transfer", "relieve", "location"]);
@@ -27,34 +28,195 @@ const numQty = (v) => {
   return Number.isFinite(n) ? n : null;
 };
 
-/** Light join keys for register.data — no extra columns. */
+const resolveInBin = (input) => binId(input?.inbin ?? input?.start_bin);
+const resolveOutBin = (input) => binId(input?.outbin ?? input?.end_bin);
+const resolveDocno = (v) => {
+  const n = Number(v?.docno ?? v?.id ?? v);
+  return Number.isFinite(n) && n > 0 ? n : null;
+};
+const resolveRemark = (input) => {
+  if (input?.note !== undefined) return String(input.note || "").trim() || null;
+  if (input?.remark !== undefined) return String(input.remark || "").trim() || null;
+  return null;
+};
+const resolveLocid = (input, bin) => {
+  if (input?.locid != null) return Number(input.locid);
+  if (input?.lid != null) return Number(input.lid);
+  if (bin?.locid != null) return Number(bin.locid);
+  return null;
+};
+
+/** Link keys → register columns (maccode · bindocno). */
 function linkMeta(input = {}) {
   const out = {};
   const source = String(input.source || "").trim();
-  if (source) out.source = source;
   const docno = Number(input.docno);
-  if (Number.isFinite(docno) && docno > 0) out.docno = docno;
+  if (source === "prod_entry" && Number.isFinite(docno) && docno > 0) {
+    out.bindocno = docno;
+    out.source = source;
+    out.docno = docno;
+  } else if (Number.isFinite(docno) && docno > 0) {
+    out.docno = docno;
+    if (source) out.source = source;
+  }
   const machine = Number(input.machine);
-  if (Number.isFinite(machine) && machine > 0) out.machine = machine;
+  if (Number.isFinite(machine) && machine > 0) out.maccode = machine;
   const stage = Number(input.stage);
   if (Number.isFinite(stage) && stage > 0) out.stage = stage;
   return out;
 }
 
 /**
+ * Live tray stamp — who last put qty/JC on the bin.
+ * entrytype: production | assign | transfer | relieve | location
+ * ref: Production Entry docno, or Bin Manage register docno
+ */
+function resolveLiveStamp(input = {}, type = null, registerDocno = null) {
+  const link = linkMeta(input);
+  if (link.source === "prod_entry" && Number(link.docno) > 0) {
+    return { entrytype: "production", ref: String(link.docno) };
+  }
+  const t = String(type || "").trim().toLowerCase();
+  const entrytype = TYPES.has(t) ? t : null;
+  const rd = Number(registerDocno);
+  return {
+    entrytype,
+    ref: Number.isFinite(rd) && rd > 0 ? String(rd) : null,
+  };
+}
+
+/**
+ * PE → tray: always entrytype=production.
+ * Keep first PE docno in `ref` (do not overwrite with later entry id).
+ */
+function productionStampForBin(bin, pe) {
+  const peRef = Number(pe) > 0 ? String(Number(pe)) : null;
+  const curType = String(bin?.entrytype || "").toLowerCase();
+  const curRef = String(bin?.ref || "").trim() || null;
+  if (curType === "production" && curRef) {
+    return { entrytype: "production", ref: curRef };
+  }
+  return { entrytype: "production", ref: peRef };
+}
+
+function isSetupRow(row) {
+  if (!row || String(row.type || "").toLowerCase() !== "assign") return false;
+  if (Number(row.qty) > 0) return false;
+  if (row.maccode != null && Number(row.maccode) > 0) return true;
+  const note = String(row.note || "");
+  return /\[setup\]/i.test(note) || /\bsetup\b/i.test(note);
+}
+
+function inferBinRole(row) {
+  const ins = row.inbin != null ? Number(row.inbin) : null;
+  const outs = row.outbin != null ? Number(row.outbin) : null;
+  if (ins > 0 && outs > 0) return "mid";
+  if (ins > 0 && !(outs > 0)) return "end";
+  if (outs > 0 && !(ins > 0)) return "start";
+  return null;
+}
+
+function buildSynthesizedData(r, { startCode = null, endCode = null, locationNo = null, locid = null } = {}) {
+  const setup = isSetupRow(r);
+  const bin_role = inferBinRole(r);
+  const note = String(r.note || "");
+  const data = {};
+  if (startCode) data.start_code = startCode;
+  if (endCode) {
+    data.end_code = endCode;
+    data.code = endCode;
+  } else if (startCode) {
+    data.code = startCode;
+  }
+  if (r.maccode != null && Number(r.maccode) > 0) data.machine = Number(r.maccode);
+  if (setup) data.setup = true;
+  if (bin_role) data.bin_role = bin_role;
+  const lidVal = locid != null ? Number(locid) : null;
+  if (lidVal > 0) {
+    data.lid = lidVal;
+    data.locid = lidVal;
+  }
+  if (locationNo) data.location_no = locationNo;
+  if (r.bindocno != null && Number(r.bindocno) > 0) {
+    data.docno = Number(r.bindocno);
+    data.source = "prod_entry";
+  } else if (r.docno != null) {
+    const d = linkMeta({ docno: r.docno, source: r.source });
+    if (d.docno) data.docno = d.docno;
+    if (d.source) data.source = d.source;
+  }
+  if (/\[batch\]/i.test(note)) data.batch = true;
+  return data;
+}
+
+function withRegisterAliases(r, join = {}) {
+  if (!r) return r;
+  const docno = Number(r.docno);
+  const data = buildSynthesizedData(r, join);
+  return {
+    ...r,
+    docno,
+    id: docno,
+    inbin: r.inbin != null ? Number(r.inbin) : null,
+    outbin: r.outbin != null ? Number(r.outbin) : null,
+    start_bin: r.inbin != null ? Number(r.inbin) : null,
+    end_bin: r.outbin != null ? Number(r.outbin) : null,
+    note: r.note ?? null,
+    remark: remarkForDisplay(r.note),
+    datec: r.datec ?? null,
+    created_at: r.datec ?? null,
+    userc: r.userc ?? null,
+    created_by: r.userc ?? null,
+    datee: r.datee ?? null,
+    updated_at: r.datee ?? null,
+    usere: r.usere ?? null,
+    updated_by: r.usere ?? null,
+    maccode: r.maccode != null ? Number(r.maccode) : null,
+    bindocno: r.bindocno != null ? Number(r.bindocno) : null,
+    qty: r.qty != null ? Number(r.qty) : null,
+    pjobcardno: r.pjobcardno ?? null,
+    location_no: join.locationNo ?? data.location_no ?? null,
+    data,
+    ...(join.extra || {}),
+  };
+}
+
+/** Persist remark as user typed — no [batch] prefix. Optional [setup] tag only when needed. */
+function noteWithMarkers({ remark, setup, maccode }) {
+  let base = String(remark ?? "").trim();
+  // Strip legacy [batch] if client re-saves an old note
+  base = base.replace(/\[batch\]/gi, "").replace(/\s+/g, " ").trim();
+  if (setup && !(maccode > 0)) {
+    if (!base) return "[setup]";
+    if (/\[setup\]/i.test(base)) return base;
+    return `[setup] ${base}`;
+  }
+  return base || null;
+}
+
+/** UI remark = DB note without internal markers. */
+function remarkForDisplay(note) {
+  const s = String(note ?? "")
+    .replace(/\[batch\]/gi, "")
+    .replace(/\[setup\]/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return s || null;
+}
+
+/**
  * Process stage → assign columns (never same id in both):
- * - START (first, no prior bin) → end_bin only
- * - END (last, nothing after) → start_bin only
- * - MID → start + end (handled in transfer/mid path)
+ * - START (first, no prior bin) → outbin only
+ * - END (last, nothing after) → inbin only
+ * - MID → inbin + outbin (handled in transfer/mid path)
  */
 function colsForProcessRole(binRole, id, code) {
   const role = String(binRole || "").trim().toLowerCase();
   const bin = Number(id);
   if (role === "end") {
-    return { start_bin: bin, end_bin: null, codeKey: "start_code", code };
+    return { inbin: bin, outbin: null, codeKey: "start_code", code };
   }
-  // process START (or default destination)
-  return { start_bin: null, end_bin: bin, codeKey: "end_code", code };
+  return { inbin: null, outbin: bin, codeKey: "end_code", code };
 }
 
 const ACTIVE_BIN = `COALESCE(LOWER(TRIM(t.status)), 'active') = 'active'
@@ -64,7 +226,7 @@ async function loadBinById(id, { forUpdate = false, client = null } = {}) {
   const key = binId(id);
   if (!key) return null;
   const lock = forUpdate ? " FOR UPDATE" : "";
-  const sql = `SELECT t.id, t.code, t.type, t.status, t.pjobcardno, t.qty, t.lid, t.box_uid
+  const sql = `SELECT t.id, t.code, t.type, t.status, t.pjobcardno, t.entrytype, t.ref, t.aqty, t.mqty, t.locid, t.box_uid
      FROM ${TM} t
      WHERE t.id = $1 AND ${ACTIVE_BIN}${lock}`;
   if (client?.query) {
@@ -79,7 +241,7 @@ async function loadBinByCode(code, { forUpdate = false, client = null } = {}) {
   const key = binCode(code);
   if (!key) return null;
   const lock = forUpdate ? " FOR UPDATE" : "";
-  const sql = `SELECT t.id, t.code, t.type, t.status, t.pjobcardno, t.qty, t.lid, t.box_uid
+  const sql = `SELECT t.id, t.code, t.type, t.status, t.pjobcardno, t.entrytype, t.ref, t.aqty, t.mqty, t.locid, t.box_uid
      FROM ${TM} t
      WHERE UPPER(TRIM(t.code)) = $1 AND ${ACTIVE_BIN}${lock}`;
   if (client?.query) {
@@ -93,46 +255,161 @@ async function loadBinByCode(code, { forUpdate = false, client = null } = {}) {
 async function insertRegister(client, row) {
   const q = client?.query ? client.query.bind(client) : dbQuery;
   const { rows } = await q(
-    `INSERT INTO ${T.BIN_MANAGE} (
-       type, mode, start_bin, end_bin,
-       pjobcardno, qty, data, remark, created_by, updated_by, updated_at
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$9,NOW())
-     RETURNING id, type, mode, start_bin, end_bin, pjobcardno, qty, data, remark, created_by, created_at, updated_by, updated_at`,
+    `INSERT INTO ${T.BIN_TRANSACTION} (
+       type, pjobcardno, maccode, bindocno, inbin, outbin,
+       qty, note, userc, datec
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW())
+     RETURNING docno, type, pjobcardno, maccode, bindocno, inbin, outbin, qty, note,
+               userc, datec, usere, datee, datea, usera`,
     [
       row.type,
-      row.mode || null,
-      row.start_bin != null ? Number(row.start_bin) : null,
-      row.end_bin != null ? Number(row.end_bin) : null,
       row.pjobcardno || null,
+      row.maccode != null ? Number(row.maccode) : null,
+      row.bindocno != null ? Number(row.bindocno) : null,
+      row.inbin != null ? Number(row.inbin) : null,
+      row.outbin != null ? Number(row.outbin) : null,
       row.qty,
-      JSON.stringify(row.data || {}),
-      row.remark || null,
+      row.note || null,
       row.actor || null,
     ]
   );
-  return rows[0];
+  return withRegisterAliases(rows[0], {
+    startCode: row._startCode || null,
+    endCode: row._endCode || null,
+    locationNo: row._locationNo || null,
+    locid: row._locid ?? null,
+  });
 }
 
-async function setBinLive(client, { id, pjobcardno, qty, lid, actor, clear = false }) {
+/** Live stock on tray = aqty (add) − mqty (minus). */
+function liveBal(bin) {
+  const a = Number(bin?.aqty) || 0;
+  const m = Number(bin?.mqty) || 0;
+  return Math.max(0, a - m);
+}
+
+/**
+ * Live ledger write (one round-trip).
+ * - clear: wipe JC + aqty/mqty + stamp
+ * - link: set JC/stamp only (setup, no qty)
+ * - add: aqty += n
+ * - minus: mqty += n
+ * - subAqty: aqty -= n (true reverse of add — use on PE assign reverse/edit)
+ * - subMqty: mqty -= n (true reverse of minus)
+ * Auto-clear when live ≤ 0. After qty change, compact to aqty=live, mqty=0 so columns do not balloon.
+ */
+async function setBinLive(
+  client,
+  {
+    id,
+    pjobcardno,
+    locid,
+    actor,
+    clear = false,
+    link = false,
+    add,
+    minus,
+    subAqty,
+    subMqty,
+    entrytype,
+    ref,
+    compact = true,
+  }
+) {
   const q = client.query.bind(client);
   if (clear) {
     await q(
       `UPDATE ${TM}
-       SET pjobcardno = NULL, qty = NULL, updated_by = $2, updated_at = NOW()
+       SET pjobcardno = NULL, aqty = NULL, mqty = NULL, entrytype = NULL, ref = NULL,
+           updated_by = $2, updated_at = NOW()
        WHERE id = $1`,
       [id, actor]
     );
-    return;
+    return { bal: 0, cleared: true };
   }
-  await q(
-    `UPDATE ${TM}
-     SET pjobcardno = COALESCE($2, pjobcardno),
-         qty = $3,
-         lid = COALESCE($4, lid),
-         updated_by = $5, updated_at = NOW()
-     WHERE id = $1`,
-    [id, pjobcardno || null, qty, lid ?? null, actor]
+
+  const sets = ["updated_by = $2", "updated_at = NOW()"];
+  const params = [id, actor];
+  let i = 3;
+
+  if (pjobcardno !== undefined) {
+    sets.push(`pjobcardno = COALESCE($${i++}, pjobcardno)`);
+    params.push(pjobcardno || null);
+  }
+  if (locid !== undefined) {
+    sets.push(`locid = COALESCE($${i++}, locid)`);
+    params.push(locid ?? null);
+  }
+  if (entrytype !== undefined) {
+    sets.push(`entrytype = $${i++}`);
+    params.push(entrytype);
+  }
+  if (ref !== undefined) {
+    sets.push(`ref = $${i++}`);
+    params.push(ref);
+  }
+
+  const addN = add != null ? Math.max(0, Number(add) || 0) : null;
+  const minusN = minus != null ? Math.max(0, Number(minus) || 0) : null;
+  const subAN = subAqty != null ? Math.max(0, Number(subAqty) || 0) : null;
+  const subMN = subMqty != null ? Math.max(0, Number(subMqty) || 0) : null;
+  const qtyTouched = (addN != null && addN > 0) || (minusN != null && minusN > 0) || (subAN != null && subAN > 0) || (subMN != null && subMN > 0);
+
+  if (addN != null && addN > 0) {
+    sets.push(`aqty = COALESCE(aqty, 0) + $${i++}`);
+    params.push(addN);
+  }
+  if (minusN != null && minusN > 0) {
+    sets.push(`mqty = COALESCE(mqty, 0) + $${i++}`);
+    params.push(minusN);
+  }
+  if (subAN != null && subAN > 0) {
+    sets.push(`aqty = GREATEST(0, COALESCE(aqty, 0) - $${i++})`);
+    params.push(subAN);
+  }
+  if (subMN != null && subMN > 0) {
+    sets.push(`mqty = GREATEST(0, COALESCE(mqty, 0) - $${i++})`);
+    params.push(subMN);
+  }
+
+  if (!link && !qtyTouched && pjobcardno === undefined && entrytype === undefined && ref === undefined && locid === undefined) {
+    return { bal: null, cleared: false };
+  }
+
+  const { rows } = await q(
+    `UPDATE ${TM} SET ${sets.join(", ")}
+     WHERE id = $1
+     RETURNING COALESCE(aqty, 0) AS aqty, COALESCE(mqty, 0) AS mqty, pjobcardno`,
+    params
   );
+  const row = rows[0] || {};
+  let bal = Math.max(0, (Number(row.aqty) || 0) - (Number(row.mqty) || 0));
+
+  if (qtyTouched && bal <= 0) {
+    await q(
+      `UPDATE ${TM}
+       SET pjobcardno = NULL, aqty = NULL, mqty = NULL, entrytype = NULL, ref = NULL,
+           updated_by = $2, updated_at = NOW()
+       WHERE id = $1`,
+      [id, actor]
+    );
+    return { bal: 0, cleared: true };
+  }
+
+  // Keep ledger readable: live only on aqty (mqty=0) after PE qty writes.
+  if (compact && qtyTouched && bal > 0) {
+    const a = Number(row.aqty) || 0;
+    const m = Number(row.mqty) || 0;
+    if (m !== 0 || a !== bal) {
+      await q(
+        `UPDATE ${TM}
+         SET aqty = $2, mqty = 0, updated_by = $3, updated_at = NOW()
+         WHERE id = $1`,
+        [id, bal, actor]
+      );
+    }
+  }
+  return { bal, cleared: false };
 }
 
 /** Scan / lookup a PRD bin — accepts plain code, id, or tray/bin QR payload. */
@@ -141,26 +418,34 @@ export async function scanBin(raw) {
   if (!key) throw httpError(400, "Invalid bin scan.");
   const bin = /^\d+$/.test(key) ? await loadBinById(key) : await loadBinByCode(key);
   if (!bin) throw httpError(404, "Bin not found. Use an active Production bin.");
+  const aqty = Number(bin.aqty) || 0;
+  const mqty = Number(bin.mqty) || 0;
+  const qty = liveBal(bin);
+  const locid = bin.locid != null ? Number(bin.locid) : null;
   return {
     id: Number(bin.id),
     code: bin.code,
     type: bin.type,
     pjobcardno: bin.pjobcardno || null,
-    qty: bin.qty != null ? Number(bin.qty) : 0,
-    lid: bin.lid != null ? Number(bin.lid) : null,
-    occupied: Boolean(bin.pjobcardno) || Number(bin.qty) > 0,
+    entrytype: bin.entrytype ? String(bin.entrytype).trim() : null,
+    ref: bin.ref != null && String(bin.ref).trim() ? String(bin.ref).trim() : null,
+    aqty,
+    mqty,
+    qty,
+    locid,
+    lid: locid,
+    occupied: Boolean(bin.pjobcardno) || qty > 0,
   };
 }
 
 /**
- * Assign JC into end_bin.
+ * Assign JC into outbin (legacy end_bin).
  * - Normal: add qty (> 0).
  * - setup: true → link JC (+ optional machine/stage) with no qty move.
- *   Used by Bin Manage “set” before production; qty comes later from manpower / entry.
  */
 export async function assignBin(input = {}) {
-  const endId = binId(input.end_bin);
-  const jc = jcKey(input.pjobcardno);
+  const endId = resolveOutBin(input);
+  const jc = jcKey(input.pjobcardno ?? input.jc);
   const setup = input.setup === true || input.setup === 1 || String(input.setup || "").toLowerCase() === "true";
   const q = numQty(input.qty);
   if (!endId) throw httpError(400, "Bin is required.");
@@ -171,8 +456,7 @@ export async function assignBin(input = {}) {
     const bin = await loadBinById(endId, { forUpdate: true, client });
     if (!bin) throw httpError(404, "Bin not found.");
     const curJc = jcKey(bin.pjobcardno);
-    const curQty = Number(bin.qty) || 0;
-    // Setup = link JC once. Already linked → must relieve/transfer first (no duplicate assign).
+    const curQty = liveBal(bin);
     if (setup && curJc) {
       throw httpError(409, `Bin ${bin.code} already assigned to JC ${curJc}. Relieve or transfer first.`);
     }
@@ -180,41 +464,48 @@ export async function assignBin(input = {}) {
       throw httpError(409, `Bin already holds JC ${curJc}. Relieve or transfer first.`);
     }
     const addQty = setup ? 0 : q;
-    const nextQty = curQty + addQty;
-    const lid = input.lid != null ? Number(input.lid) : bin.lid;
-    // Process: START → end_bin; END → start_bin. Default = START (destination).
+    const locid = resolveLocid(input, bin);
     const binRole = String(input.bin_role || "start").trim().toLowerCase() || "start";
     const cols = colsForProcessRole(binRole, bin.id, bin.code);
     const link = linkMeta(input);
-    await setBinLive(client, { id: bin.id, pjobcardno: jc, qty: nextQty, lid, actor: input.actor });
     const saved = await insertRegister(client, {
       type: "assign",
-      start_bin: cols.start_bin,
-      end_bin: cols.end_bin,
+      inbin: cols.inbin,
+      outbin: cols.outbin,
       pjobcardno: jc,
       qty: addQty,
-      remark: input.remark || null,
+      note: noteWithMarkers({
+        remark: resolveRemark(input),
+        setup,
+        maccode: link.maccode,
+      }),
       actor: input.actor,
-      data: {
-        balance_qty: nextQty,
-        code: bin.code,
-        [cols.codeKey]: bin.code,
-        ...(lid != null ? { lid } : {}),
-        ...(setup ? { setup: true } : {}),
-        bin_role: binRole,
-        ...link,
-      },
+      maccode: link.maccode ?? null,
+      bindocno: link.bindocno ?? null,
+      _startCode: cols.codeKey === "start_code" ? bin.code : null,
+      _endCode: cols.codeKey === "end_code" ? bin.code : null,
+      _locid: locid,
     });
-    return { ...saved, balance_qty: nextQty };
+    const stamp = resolveLiveStamp(input, "assign", saved.docno);
+    const live = await setBinLive(client, {
+      id: bin.id,
+      pjobcardno: jc,
+      locid,
+      actor: input.actor,
+      link: setup || !(addQty > 0),
+      ...(addQty > 0 ? { add: addQty } : {}),
+      ...stamp,
+    });
+    return { ...saved, balance_qty: live.bal ?? curQty + addQty };
   });
 }
 
-/** Transfer qty: start_bin → end_bin. setup: true → link both bins to JC, no qty move. */
+/** Transfer qty: inbin → outbin. setup: true → link both bins to JC, no qty move. */
 export async function transferBin(input = {}) {
   const mode = MODES.has(String(input.mode || "").toLowerCase()) ? String(input.mode).toLowerCase() : "partial";
   const setup = input.setup === true || input.setup === 1 || String(input.setup || "").toLowerCase() === "true";
-  const startId = binId(input.start_bin);
-  const endId = binId(input.end_bin);
+  const startId = resolveInBin(input);
+  const endId = resolveOutBin(input);
   if (!startId || !endId) throw httpError(400, "Start bin and end bin are required.");
   if (startId === endId) throw httpError(400, "Start and end bin must be different.");
 
@@ -227,40 +518,35 @@ export async function transferBin(input = {}) {
     const link = linkMeta(input);
 
     if (setup) {
-      const jc = jcKey(input.pjobcardno) || jcKey(from.pjobcardno) || jcKey(to.pjobcardno);
+      const jc = jcKey(input.pjobcardno ?? input.jc) || jcKey(from.pjobcardno) || jcKey(to.pjobcardno);
       if (!jc) throw httpError(400, "Job card is required.");
       const fromJc = jcKey(from.pjobcardno);
       const toJc = jcKey(to.pjobcardno);
       if (fromJc) throw httpError(409, `Bin ${from.code} already assigned to JC ${fromJc}. Relieve or transfer first.`);
       if (toJc) throw httpError(409, `Bin ${to.code} already assigned to JC ${toJc}. Relieve or transfer first.`);
-      const fromQty = Number(from.qty) || 0;
-      const toQty = Number(to.qty) || 0;
-      await setBinLive(client, { id: from.id, pjobcardno: jc, qty: fromQty, lid: from.lid, actor: input.actor });
-      await setBinLive(client, { id: to.id, pjobcardno: jc, qty: toQty, lid: to.lid, actor: input.actor });
+      const fromQty = liveBal(from);
+      const toQty = liveBal(to);
       const saved = await insertRegister(client, {
         type: "transfer",
-        mode: "partial",
-        start_bin: Number(from.id),
-        end_bin: Number(to.id),
+        inbin: Number(from.id),
+        outbin: Number(to.id),
         pjobcardno: jc,
         qty: 0,
-        remark: input.remark || null,
+        note: resolveRemark(input),
         actor: input.actor,
-        data: {
-          setup: true,
-          start_balance: fromQty,
-          end_balance: toQty,
-          start_code: from.code,
-          end_code: to.code,
-          bin_role: "from_to",
-          ...link,
-        },
+        maccode: link.maccode ?? null,
+        bindocno: link.bindocno ?? null,
+        _startCode: from.code,
+        _endCode: to.code,
       });
-      return { ...saved, start_balance: fromQty, end_balance: toQty };
+      const stamp = resolveLiveStamp(input, "transfer", saved.docno);
+      await setBinLive(client, { id: from.id, pjobcardno: jc, locid: from.locid, actor: input.actor, link: true, ...stamp });
+      await setBinLive(client, { id: to.id, pjobcardno: jc, locid: to.locid, actor: input.actor, link: true, ...stamp });
+      return { ...saved, mode: "partial", start_balance: fromQty, end_balance: toQty };
     }
 
-    const fromJc = jcKey(from.pjobcardno) || jcKey(input.pjobcardno);
-    const fromQty = Number(from.qty) || 0;
+    const fromJc = jcKey(from.pjobcardno) || jcKey(input.pjobcardno ?? input.jc);
+    const fromQty = liveBal(from);
     if (!fromJc || !(fromQty > 0)) {
       throw httpError(400, `Start bin ${from.code || ""} has no qty to transfer. Run START first or scan a bin that already has JC qty.`.replace(/\s+/g, " ").trim());
     }
@@ -274,85 +560,83 @@ export async function transferBin(input = {}) {
       throw httpError(409, `End bin holds JC ${toJc}. Relieve it first.`);
     }
 
-    const left = fromQty - moveQty;
-    if (left > 0) {
-      await setBinLive(client, { id: from.id, pjobcardno: fromJc, qty: left, actor: input.actor });
-    } else {
-      await setBinLive(client, { id: from.id, actor: input.actor, clear: true });
-    }
-
-    const toNext = (Number(to.qty) || 0) + moveQty;
-    await setBinLive(client, {
-      id: to.id,
-      pjobcardno: fromJc,
-      qty: toNext,
-      lid: to.lid,
-      actor: input.actor,
-    });
-
     const saved = await insertRegister(client, {
       type: "transfer",
-      mode,
-      start_bin: Number(from.id),
-      end_bin: Number(to.id),
+      inbin: Number(from.id),
+      outbin: Number(to.id),
       pjobcardno: fromJc,
       qty: moveQty,
-      remark: input.remark || null,
+      note: resolveRemark(input),
       actor: input.actor,
-      data: {
-        start_balance: left > 0 ? left : 0,
-        end_balance: toNext,
-        start_code: from.code,
-        end_code: to.code,
-        ...link,
-      },
+      maccode: link.maccode ?? null,
+      bindocno: link.bindocno ?? null,
+      _startCode: from.code,
+      _endCode: to.code,
     });
-    return { ...saved, start_balance: left > 0 ? left : 0, end_balance: toNext };
+    const stamp = resolveLiveStamp(input, "transfer", saved.docno);
+    const fromLive = await setBinLive(client, { id: from.id, minus: moveQty, actor: input.actor });
+    const toLive = await setBinLive(client, {
+      id: to.id,
+      pjobcardno: fromJc,
+      locid: to.locid,
+      actor: input.actor,
+      add: moveQty,
+      ...stamp,
+    });
+    return {
+      ...saved,
+      mode,
+      start_balance: fromLive.bal ?? Math.max(0, fromQty - moveQty),
+      end_balance: toLive.bal ?? liveBal(to) + moveQty,
+    };
   });
 }
 
-/** Relieve — clear JC/qty from end_bin (tray_master.id). */
+/** Relieve — clear JC/qty from outbin (tray_master.id). */
 export async function relieveBin(input = {}) {
-  const endId = binId(input.end_bin);
+  const endId = resolveOutBin(input);
   if (!endId) throw httpError(400, "End bin is required.");
 
   return withTransaction(async (client) => {
     const bin = await loadBinById(endId, { forUpdate: true, client });
     if (!bin) throw httpError(404, "Bin not found.");
     const curJc = jcKey(bin.pjobcardno);
-    const curQty = Number(bin.qty) || 0;
+    const curQty = liveBal(bin);
     if (!curJc && !(curQty > 0)) throw httpError(400, "Bin is already empty.");
 
     const relieveQty = input.qty != null ? numQty(input.qty) : curQty;
     if (!(relieveQty > 0)) throw httpError(400, "Relieve qty must be greater than 0.");
     if (relieveQty > curQty) throw httpError(400, `Only ${curQty} on bin.`);
 
-    const left = curQty - relieveQty;
-    if (left > 0) {
-      await setBinLive(client, { id: bin.id, pjobcardno: curJc, qty: left, actor: input.actor });
-    } else {
-      await setBinLive(client, { id: bin.id, actor: input.actor, clear: true });
-    }
-
+    const link = linkMeta(input);
     const saved = await insertRegister(client, {
       type: "relieve",
-      end_bin: Number(bin.id),
+      outbin: Number(bin.id),
       pjobcardno: curJc,
       qty: relieveQty,
-      remark: input.remark || null,
+      note: resolveRemark(input),
       actor: input.actor,
-      data: { balance_qty: left > 0 ? left : 0, code: bin.code, ...linkMeta(input) },
+      maccode: link.maccode ?? null,
+      bindocno: link.bindocno ?? null,
+      _endCode: bin.code,
     });
-    return { ...saved, balance_qty: left > 0 ? left : 0 };
+    const stamp = resolveLiveStamp(input, "relieve", saved.docno);
+    const live = await setBinLive(client, {
+      id: bin.id,
+      minus: relieveQty,
+      actor: input.actor,
+      ...(relieveQty < curQty ? stamp : {}),
+    });
+    return { ...saved, balance_qty: live.bal ?? Math.max(0, curQty - relieveQty) };
   });
 }
 
-/** Set end_bin lid on tray_master; snapshot in data. */
+/** Set outbin locid on tray_master. */
 export async function assignBinLocation(input = {}) {
-  const endId = binId(input.end_bin);
-  const lid = Number(input.lid);
+  const endId = resolveOutBin(input);
+  const locid = Number(input.locid ?? input.lid);
   if (!endId) throw httpError(400, "End bin is required.");
-  if (!(lid > 0)) throw httpError(400, "Location is required.");
+  if (!(locid > 0)) throw httpError(400, "Location is required.");
 
   return withTransaction(async (client) => {
     const bin = await loadBinById(endId, { forUpdate: true, client });
@@ -362,31 +646,35 @@ export async function assignBinLocation(input = {}) {
       const { rows: locRows } = await client.query(
         `SELECT location_no FROM ${IMS_TABLES.LOCATION_MASTER}
          WHERE location_id = $1 LIMIT 1`,
-        [lid]
+        [locid]
       );
       locationNo = locRows[0]?.location_no ? String(locRows[0].location_no).trim() : null;
     }
-    await client.query(
-      `UPDATE ${TM} SET lid = $2, updated_by = $3, updated_at = NOW() WHERE id = $1`,
-      [bin.id, lid, input.actor]
-    );
     const saved = await insertRegister(client, {
       type: "location",
-      end_bin: Number(bin.id),
+      outbin: Number(bin.id),
       pjobcardno: jcKey(bin.pjobcardno),
-      qty: bin.qty != null ? Number(bin.qty) : null,
-      remark: input.remark || null,
+      qty: liveBal(bin),
+      note: resolveRemark(input),
       actor: input.actor,
-      data: { lid, code: bin.code, ...(locationNo ? { location_no: locationNo } : {}) },
+      _endCode: bin.code,
+      _locationNo: locationNo,
+      _locid: locid,
     });
-    return { ...saved, lid, location_no: locationNo };
+    // Location only — never touch entrytype / ref / physical type
+    await client.query(
+      `UPDATE ${TM}
+       SET locid = $2, updated_by = $3, updated_at = NOW()
+       WHERE id = $1`,
+      [bin.id, locid, input.actor]
+    );
+    return { ...saved, locid, lid: locid, location_no: locationNo };
   });
 }
 
 /**
  * Manage Tray–style batch: many lines, one register row (transaction).
  * types: location | assign (setup) | relieve | transfer
- * body.lines = [{ end_bin, lid?, location_no?, start_bin?, qty?, mode?, bin_role? }, ...]
  */
 export async function batchBinManage(input = {}) {
   const type = String(input.type || "").trim().toLowerCase();
@@ -394,54 +682,60 @@ export async function batchBinManage(input = {}) {
   const rawLines = Array.isArray(input.lines) ? input.lines : [];
   if (!rawLines.length) throw httpError(400, "Add at least one line.");
 
-  const jc = jcKey(input.pjobcardno);
+  const jc = jcKey(input.pjobcardno ?? input.jc);
   const link = linkMeta(input);
   const actor = input.actor || null;
-  const remark = input.remark || null;
+  const remark = resolveRemark(input);
 
   return withTransaction(async (client) => {
     const applied = [];
+    const stampedIds = [];
+    const preStamp = resolveLiveStamp(input, type);
 
     for (let i = 0; i < rawLines.length; i++) {
       const line = rawLines[i] || {};
       const n = i + 1;
 
       if (type === "location") {
-        const endId = binId(line.end_bin);
-        const lid = Number(line.lid);
+        const endId = resolveOutBin(line) ?? binId(line.start_bin);
+        const locid = Number(line.locid ?? line.lid);
         if (!endId) throw httpError(400, `Line ${n}: bin required.`);
-        if (!(lid > 0)) throw httpError(400, `Line ${n}: location required.`);
+        if (!(locid > 0)) throw httpError(400, `Line ${n}: location required.`);
         const bin = await loadBinById(endId, { forUpdate: true, client });
         if (!bin) throw httpError(404, `Line ${n}: bin not found.`);
         let locationNo = String(line.location_no || "").trim() || null;
         if (!locationNo) {
           const { rows: locRows } = await client.query(
             `SELECT location_no FROM ${IMS_TABLES.LOCATION_MASTER} WHERE location_id = $1 LIMIT 1`,
-            [lid]
+            [locid]
           );
           locationNo = locRows[0]?.location_no ? String(locRows[0].location_no).trim() : null;
         }
+        // Location only — never touch entrytype / ref / physical type
         await client.query(
-          `UPDATE ${TM} SET lid = $2, updated_by = $3, updated_at = NOW() WHERE id = $1`,
-          [bin.id, lid, actor]
+          `UPDATE ${TM}
+           SET locid = $2, updated_by = $3, updated_at = NOW()
+           WHERE id = $1`,
+          [bin.id, locid, actor]
         );
         applied.push({
           end_bin: Number(bin.id),
+          outbin: Number(bin.id),
           code: bin.code,
-          lid,
+          lid: locid,
+          locid,
           ...(locationNo ? { location_no: locationNo } : {}),
           pjobcardno: jcKey(bin.pjobcardno),
-          qty: bin.qty != null ? Number(bin.qty) : null,
+          qty: liveBal(bin),
         });
         continue;
       }
 
       if (type === "assign") {
         if (!jc) throw httpError(400, "Job card is required.");
-        const startId = binId(line.start_bin);
-        const endId = binId(line.end_bin || (!startId ? line.start_bin : null));
+        const startId = resolveInBin(line);
+        const endId = resolveOutBin(line) ?? (!startId ? resolveOutBin({ outbin: line.start_bin }) : null);
 
-        // MID: From → To (setup link both bins to JC, no qty move)
         if (startId && endId) {
           if (startId === endId) throw httpError(400, `Line ${n}: from and to bin must differ.`);
           const from = await loadBinById(startId, { forUpdate: true, client });
@@ -456,13 +750,16 @@ export async function batchBinManage(input = {}) {
           if (toJc) {
             throw httpError(409, `Line ${n}: bin ${to.code} already assigned to JC ${toJc}. Relieve or transfer first.`);
           }
-          const fromQty = Number(from.qty) || 0;
-          const toQty = Number(to.qty) || 0;
-          await setBinLive(client, { id: from.id, pjobcardno: jc, qty: fromQty, lid: from.lid, actor });
-          await setBinLive(client, { id: to.id, pjobcardno: jc, qty: toQty, lid: to.lid, actor });
+          const fromQty = liveBal(from);
+          const toQty = liveBal(to);
+          await setBinLive(client, { id: from.id, pjobcardno: jc, locid: from.locid, actor, link: true, ...preStamp });
+          await setBinLive(client, { id: to.id, pjobcardno: jc, locid: to.locid, actor, link: true, ...preStamp });
+          stampedIds.push(Number(from.id), Number(to.id));
           applied.push({
             start_bin: Number(from.id),
             end_bin: Number(to.id),
+            inbin: Number(from.id),
+            outbin: Number(to.id),
             start_code: from.code,
             end_code: to.code,
             bin_role: "mid",
@@ -473,12 +770,12 @@ export async function batchBinManage(input = {}) {
           continue;
         }
 
-        // START / END: one bin
-        if (!endId) throw httpError(400, `Line ${n}: bin required.`);
-        const bin = await loadBinById(endId, { forUpdate: true, client });
+        const singleId = endId;
+        if (!singleId) throw httpError(400, `Line ${n}: bin required.`);
+        const bin = await loadBinById(singleId, { forUpdate: true, client });
         if (!bin) throw httpError(404, `Line ${n}: bin not found.`);
         const curJc = jcKey(bin.pjobcardno);
-        const curQty = Number(bin.qty) || 0;
+        const curQty = liveBal(bin);
         if (curJc) {
           throw httpError(409, `Line ${n}: bin ${bin.code} already assigned to JC ${curJc}. Relieve or transfer first.`);
         }
@@ -488,53 +785,60 @@ export async function batchBinManage(input = {}) {
         await setBinLive(client, {
           id: bin.id,
           pjobcardno: jc,
-          qty: curQty,
-          lid: bin.lid,
+          locid: bin.locid,
           actor,
+          link: true,
+          ...preStamp,
         });
+        stampedIds.push(Number(bin.id));
         applied.push({
-          start_bin: cols.start_bin,
-          end_bin: cols.end_bin,
+          start_bin: cols.inbin,
+          end_bin: cols.outbin,
+          inbin: cols.inbin,
+          outbin: cols.outbin,
           code: bin.code,
           [cols.codeKey]: bin.code,
           bin_role: binRole,
           setup: true,
           pjobcardno: jc,
           qty: 0,
+          balance_qty: curQty,
         });
         continue;
       }
 
       if (type === "relieve") {
-        const endId = binId(line.end_bin);
+        const endId = resolveOutBin(line);
         if (!endId) throw httpError(400, `Line ${n}: bin required.`);
         const bin = await loadBinById(endId, { forUpdate: true, client });
         if (!bin) throw httpError(404, `Line ${n}: bin not found.`);
         const curJc = jcKey(bin.pjobcardno);
-        const curQty = Number(bin.qty) || 0;
+        const curQty = liveBal(bin);
         if (!curJc && !(curQty > 0)) throw httpError(400, `Line ${n}: bin ${bin.code} is already empty.`);
         const relieveQty = line.qty != null ? numQty(line.qty) : curQty;
         if (!(relieveQty > 0)) throw httpError(400, `Line ${n}: relieve qty must be > 0.`);
         if (relieveQty > curQty) throw httpError(400, `Line ${n}: only ${curQty} on ${bin.code}.`);
-        const left = curQty - relieveQty;
-        if (left > 0) {
-          await setBinLive(client, { id: bin.id, pjobcardno: curJc, qty: left, actor });
-        } else {
-          await setBinLive(client, { id: bin.id, actor, clear: true });
-        }
+        const live = await setBinLive(client, {
+          id: bin.id,
+          minus: relieveQty,
+          actor,
+          ...(relieveQty < curQty ? preStamp : {}),
+        });
+        if (!live.cleared) stampedIds.push(Number(bin.id));
         applied.push({
           end_bin: Number(bin.id),
+          outbin: Number(bin.id),
           code: bin.code,
           pjobcardno: curJc,
           qty: relieveQty,
-          balance_qty: left > 0 ? left : 0,
+          balance_qty: live.bal ?? Math.max(0, curQty - relieveQty),
         });
         continue;
       }
 
       if (type === "transfer") {
-        const startId = binId(line.start_bin);
-        const endId = binId(line.end_bin);
+        const startId = resolveInBin(line);
+        const endId = resolveOutBin(line);
         const mode = MODES.has(String(line.mode || input.mode || "").toLowerCase())
           ? String(line.mode || input.mode).toLowerCase()
           : "partial";
@@ -545,7 +849,7 @@ export async function batchBinManage(input = {}) {
         const to = await loadBinById(endId, { forUpdate: true, client });
         if (!to) throw httpError(404, `Line ${n}: end bin not found.`);
         const fromJc = jcKey(from.pjobcardno) || jc;
-        const fromQty = Number(from.qty) || 0;
+        const fromQty = liveBal(from);
         if (!fromJc || !(fromQty > 0)) {
           throw httpError(400, `Line ${n}: start bin ${from.code} has no qty to transfer.`);
         }
@@ -554,24 +858,28 @@ export async function batchBinManage(input = {}) {
         if (moveQty > fromQty) throw httpError(400, `Line ${n}: only ${fromQty} on start.`);
         const toJc = jcKey(to.pjobcardno);
         if (toJc && toJc !== fromJc) throw httpError(409, `Line ${n}: end bin holds JC ${toJc}.`);
-        const left = fromQty - moveQty;
-        if (left > 0) {
-          await setBinLive(client, { id: from.id, pjobcardno: fromJc, qty: left, actor });
-        } else {
-          await setBinLive(client, { id: from.id, actor, clear: true });
-        }
-        const toNext = (Number(to.qty) || 0) + moveQty;
-        await setBinLive(client, { id: to.id, pjobcardno: fromJc, qty: toNext, lid: to.lid, actor });
+        const fromLive = await setBinLive(client, { id: from.id, minus: moveQty, actor });
+        const toLive = await setBinLive(client, {
+          id: to.id,
+          pjobcardno: fromJc,
+          locid: to.locid,
+          actor,
+          add: moveQty,
+          ...preStamp,
+        });
+        stampedIds.push(Number(to.id));
         applied.push({
           start_bin: Number(from.id),
           end_bin: Number(to.id),
+          inbin: Number(from.id),
+          outbin: Number(to.id),
           start_code: from.code,
           end_code: to.code,
           mode,
           pjobcardno: fromJc,
           qty: moveQty,
-          start_balance: left > 0 ? left : 0,
-          end_balance: toNext,
+          start_balance: fromLive.bal ?? Math.max(0, fromQty - moveQty),
+          end_balance: toLive.bal ?? liveBal(to) + moveQty,
         });
         continue;
       }
@@ -580,40 +888,68 @@ export async function batchBinManage(input = {}) {
     }
 
     const head = applied[0];
-    const headStart = head.start_bin != null ? Number(head.start_bin) : null;
-    const headEnd = head.end_bin != null ? Number(head.end_bin) : null;
-    if (!(headStart > 0) && !(headEnd > 0)) {
+    const headIn = head.inbin != null ? Number(head.inbin) : head.start_bin != null ? Number(head.start_bin) : null;
+    const headOut = head.outbin != null ? Number(head.outbin) : head.end_bin != null ? Number(head.end_bin) : null;
+    if (!(headIn > 0) && !(headOut > 0)) {
       throw httpError(400, "At least one bin (start or end) is required.");
     }
     const assignRole = String(head.bin_role || input.bin_role || "start").trim().toLowerCase() || "start";
-    // Process START → end_code; Process END → start_code; MID already has both.
     const startCode =
       head.start_code || (assignRole === "end" && head.code ? head.code : null) || null;
     const endCode =
       head.end_code || (assignRole === "start" && head.code ? head.code : null) || null;
+    const batchNote = noteWithMarkers({
+      remark,
+      setup: type === "assign",
+      maccode: link.maccode,
+    });
     const saved = await insertRegister(client, {
       type,
-      mode: type === "transfer" ? head.mode || input.mode || null : null,
-      start_bin: headStart,
-      end_bin: headEnd,
+      inbin: headIn,
+      outbin: headOut,
       pjobcardno: jc || head.pjobcardno || null,
       qty: type === "location" ? head.qty : applied.reduce((s, L) => s + (Number(L.qty) || 0), 0),
-      remark,
+      note: batchNote,
       actor,
+      maccode: link.maccode ?? null,
+      bindocno: link.bindocno ?? null,
+      _startCode: startCode,
+      _endCode: endCode,
+      _locationNo: head.location_no || null,
+      _locid: head.locid ?? head.lid ?? null,
+    });
+    // Location batch already wrote locid only — do not overwrite entrytype/ref.
+    const stamp = resolveLiveStamp(input, type, saved.docno);
+    const uniqStampIds = [...new Set(stampedIds.filter((id) => Number(id) > 0))];
+    if (type !== "location" && uniqStampIds.length && stamp.entrytype) {
+      await client.query(
+        `UPDATE ${TM}
+         SET entrytype = $2, ref = $3, updated_at = NOW()
+         WHERE id = ANY($1::int[])`,
+        [uniqStampIds, stamp.entrytype, stamp.ref]
+      );
+    }
+    const modeOut = type === "transfer" ? head.mode || input.mode || null : null;
+    return {
+      ...saved,
+      mode: modeOut,
+      line_count: applied.length,
+      lines: applied,
       data: {
+        ...saved.data,
         batch: true,
         line_count: applied.length,
         lines: applied,
         ...(type === "assign" ? { setup: true, bin_role: assignRole } : {}),
         ...(head.location_no ? { location_no: head.location_no } : {}),
-        ...(head.lid != null ? { lid: head.lid } : {}),
+        ...(head.lid != null || head.locid != null ? { lid: head.locid ?? head.lid } : {}),
         ...(head.code ? { code: head.code } : {}),
         ...(startCode ? { start_code: startCode } : {}),
         ...(endCode ? { end_code: endCode } : {}),
-        ...link,
+        ...(link.maccode ? { machine: link.maccode } : {}),
+        ...(link.bindocno ? { docno: link.bindocno, source: "prod_entry" } : {}),
       },
-    });
-    return { ...saved, line_count: applied.length, lines: applied };
+    };
   });
 }
 
@@ -621,7 +957,7 @@ export async function listBinManage({ page = 1, limit = 100, type = null, search
   const safePage = Math.max(1, Number(page) || 1);
   const safeLimit = Math.min(500, Math.max(1, Number(limit) || 100));
   const offset = (safePage - 1) * safeLimit;
-  const where = ["m.is_deleted = false"];
+  const where = ["TRUE"];
   const vals = [];
   let i = 1;
 
@@ -630,18 +966,18 @@ export async function listBinManage({ page = 1, limit = 100, type = null, search
     vals.push(String(type).toLowerCase());
   }
   if (from_date) {
-    where.push(`m.created_at::date >= $${i++}::date`);
+    where.push(`m.datec::date >= $${i++}::date`);
     vals.push(from_date);
   }
   if (to_date) {
-    where.push(`m.created_at::date <= $${i++}::date`);
+    where.push(`m.datec::date <= $${i++}::date`);
     vals.push(to_date);
   }
   if (search && String(search).trim()) {
     where.push(
-      `(m.pjobcardno ILIKE $${i} OR m.remark ILIKE $${i}
-        OR m.data->>'code' ILIKE $${i} OR m.data->>'start_code' ILIKE $${i} OR m.data->>'end_code' ILIKE $${i}
-        OR m.start_bin::text ILIKE $${i} OR m.end_bin::text ILIKE $${i})`
+      `(m.pjobcardno ILIKE $${i} OR m.note ILIKE $${i}
+        OR sb.code ILIKE $${i} OR eb.code ILIKE $${i}
+        OR m.inbin::text ILIKE $${i} OR m.outbin::text ILIKE $${i})`
     );
     vals.push(`%${String(search).trim()}%`);
     i++;
@@ -650,35 +986,50 @@ export async function listBinManage({ page = 1, limit = 100, type = null, search
   const locTable = IMS_TABLES.LOCATION_MASTER;
   const rows = await dbQuery(
     `SELECT m.*,
-            COALESCE(NULLIF(TRIM(m.data->>'location_no'), ''), loc.location_no) AS location_no,
+            sb.code AS start_bin_code,
+            eb.code AS end_bin_code,
+            COALESCE(eb.locid, sb.locid) AS tray_locid,
+            loc.location_no,
+            e.rproc AS run_proc, rp.procname AS run_proc_name,
+            e.nproc AS next_proc, np.procname AS next_proc_name,
             COUNT(*) OVER()::int AS _total
-     FROM ${T.BIN_MANAGE} m
-     LEFT JOIN ${locTable} loc
-       ON loc.location_id = CASE
-            WHEN COALESCE(TRIM(m.data->>'lid'), '') ~ '^[0-9]+$'
-            THEN (TRIM(m.data->>'lid'))::int
-            ELSE NULL
-          END
+     FROM ${T.BIN_TRANSACTION} m
+     LEFT JOIN ${TM} sb ON sb.id = m.inbin
+     LEFT JOIN ${TM} eb ON eb.id = m.outbin
+     LEFT JOIN ${locTable} loc ON loc.location_id = COALESCE(eb.locid, sb.locid)
+     LEFT JOIN ${T.ENTRY} e ON e.docno = m.bindocno
+     LEFT JOIN ${E.PROCESS_MASTER} rp ON rp.proccode = e.rproc
+     LEFT JOIN ${E.PROCESS_MASTER} np ON np.proccode = e.nproc
      WHERE ${where.join(" AND ")}
-     ORDER BY m.created_at DESC, m.id DESC
+     ORDER BY m.datec DESC, m.docno DESC
      LIMIT $${i++} OFFSET $${i++}`,
     [...vals, safeLimit, offset]
   );
   const total = Number(rows[0]?._total) || 0;
+  const mapped = rows.map(
+    ({
+      _total,
+      start_bin_code,
+      end_bin_code,
+      tray_locid,
+      location_no,
+      run_proc,
+      run_proc_name,
+      next_proc,
+      next_proc_name,
+      ...r
+    }) =>
+      withRegisterAliases(r, {
+        startCode: start_bin_code,
+        endCode: end_bin_code,
+        locationNo: location_no,
+        locid: tray_locid,
+        extra: peJoinFields({ run_proc, run_proc_name, next_proc, next_proc_name }),
+      })
+  );
+  const data = await withJcQtyKg(mapped);
   return {
-    data: rows.map(({ _total, ...r }) => {
-      const data = r.data && typeof r.data === "object" ? { ...r.data } : {};
-      if (r.location_no && !data.location_no) data.location_no = r.location_no;
-      return {
-        ...r,
-        id: Number(r.id),
-        start_bin: r.start_bin != null ? Number(r.start_bin) : null,
-        end_bin: r.end_bin != null ? Number(r.end_bin) : null,
-        qty: r.qty != null ? Number(r.qty) : null,
-        location_no: r.location_no || data.location_no || null,
-        data,
-      };
-    }),
+    data,
     total,
     page: safePage,
     limit: safeLimit,
@@ -687,238 +1038,146 @@ export async function listBinManage({ page = 1, limit = 100, type = null, search
 }
 
 export async function getBinManage(id) {
-  const rowId = Number(id);
-  if (!(rowId > 0)) throw httpError(400, "id is required.");
+  const rowId = resolveDocno(id);
+  if (!rowId) throw httpError(400, "id is required.");
+  const locTable = IMS_TABLES.LOCATION_MASTER;
   const [row] = await dbQuery(
-    `SELECT m.* FROM ${T.BIN_MANAGE} m WHERE m.id = $1 AND m.is_deleted = false`,
+    `SELECT m.*,
+            sb.code AS start_bin_code,
+            eb.code AS end_bin_code,
+            COALESCE(eb.locid, sb.locid) AS tray_locid,
+            loc.location_no,
+            e.rproc AS run_proc, rp.procname AS run_proc_name,
+            e.nproc AS next_proc, np.procname AS next_proc_name
+     FROM ${T.BIN_TRANSACTION} m
+     LEFT JOIN ${TM} sb ON sb.id = m.inbin
+     LEFT JOIN ${TM} eb ON eb.id = m.outbin
+     LEFT JOIN ${locTable} loc ON loc.location_id = COALESCE(eb.locid, sb.locid)
+     LEFT JOIN ${T.ENTRY} e ON e.docno = m.bindocno
+     LEFT JOIN ${E.PROCESS_MASTER} rp ON rp.proccode = e.rproc
+     LEFT JOIN ${E.PROCESS_MASTER} np ON np.proccode = e.nproc
+     WHERE m.docno = $1`,
     [rowId]
   );
   if (!row) throw httpError(404, "Register row not found.");
-  return {
-    ...row,
-    id: Number(row.id),
-    start_bin: row.start_bin != null ? Number(row.start_bin) : null,
-    end_bin: row.end_bin != null ? Number(row.end_bin) : null,
-    qty: row.qty != null ? Number(row.qty) : null,
-    data: row.data && typeof row.data === "object" ? row.data : {},
-  };
+  const {
+    start_bin_code,
+    end_bin_code,
+    tray_locid,
+    location_no,
+    run_proc,
+    run_proc_name,
+    next_proc,
+    next_proc_name,
+    ...rest
+  } = row;
+  const mapped = withRegisterAliases(rest, {
+    startCode: start_bin_code,
+    endCode: end_bin_code,
+    locationNo: location_no,
+    locid: tray_locid,
+    extra: peJoinFields({ run_proc, run_proc_name, next_proc, next_proc_name }),
+  });
+  const [enriched] = await withJcQtyKg([mapped]);
+  return enriched || mapped;
 }
 
 /**
- * Update register row.
- * - assign (esp. setup): bin / Start|End / machine / JC / remark
- * - location: bin / lid / remark
- * - transfer / relieve: remark only (qty moves stay immutable here)
+ * Update register row — remark (note) only, every type.
+ * Never touches live bins: qty/bin/location changes = delete + new entry.
+ * PE ledger rows (bindocno) are blocked: their note carries action=apply|reverse.
  */
 export async function updateBinManage(input = {}) {
-  const rowId = Number(input.id);
-  if (!(rowId > 0)) throw httpError(400, "id is required.");
+  const rowId = resolveDocno(input);
+  if (!rowId) throw httpError(400, "id is required.");
   const actor = input.actor || null;
 
   return withTransaction(async (client) => {
     const { rows: existingRows } = await client.query(
-      `SELECT * FROM ${T.BIN_MANAGE} WHERE id = $1 AND is_deleted = false FOR UPDATE`,
+      `SELECT * FROM ${T.BIN_TRANSACTION} WHERE docno = $1 FOR UPDATE`,
       [rowId]
     );
     const existing = existingRows[0];
     if (!existing) throw httpError(404, "Register row not found.");
-    const type = String(existing.type || "").toLowerCase();
-    const prevData = existing.data && typeof existing.data === "object" ? existing.data : {};
-    const remark = input.remark !== undefined ? String(input.remark || "").trim() || null : existing.remark;
-
-    if (type === "assign") {
-      const binIdNew = binId(
-        input.end_bin ?? input.bin_id ?? input.start_bin ?? existing.end_bin ?? existing.start_bin
-      );
-      if (!binIdNew) throw httpError(400, "Bin is required.");
-      const jc = jcKey(input.pjobcardno !== undefined ? input.pjobcardno : existing.pjobcardno);
-      if (!jc) throw httpError(400, "Job card is required.");
-      const binRole = String(input.bin_role || prevData.bin_role || "start").trim().toLowerCase() || "start";
-      const machine =
-        input.machine !== undefined
-          ? Number(input.machine) > 0
-            ? Number(input.machine)
-            : null
-          : prevData.machine != null
-            ? Number(prevData.machine)
-            : null;
-      const stage =
-        input.stage !== undefined
-          ? Number(input.stage) > 0
-            ? Number(input.stage)
-            : null
-          : prevData.stage != null
-            ? Number(prevData.stage)
-            : null;
-      const setup = prevData.setup === true || input.setup === true;
-
-      const bin = await loadBinById(binIdNew, { forUpdate: true, client });
-      if (!bin) throw httpError(404, "Bin not found.");
-      const curJc = jcKey(bin.pjobcardno);
-      if (curJc && curJc !== jc) {
-        throw httpError(409, `Bin already holds JC ${curJc}. Relieve or transfer first.`);
-      }
-
-      const oldBinId = Number(existing.end_bin) || Number(existing.start_bin);
-      if (setup && oldBinId && oldBinId !== Number(bin.id)) {
-        const old = await loadBinById(oldBinId, { forUpdate: true, client });
-        if (old && jcKey(old.pjobcardno) === jcKey(existing.pjobcardno) && !(Number(old.qty) > 0)) {
-          // Only free old bin if no other active setup row still points at it.
-          const { rows: otherSetup } = await client.query(
-            `SELECT id FROM ${T.BIN_MANAGE}
-             WHERE is_deleted = false AND id <> $1 AND type = 'assign'
-               AND (end_bin = $2 OR start_bin = $2)
-               AND pjobcardno IS NOT DISTINCT FROM $3
-               AND COALESCE(data->>'setup', '') = 'true'
-             LIMIT 1`,
-            [rowId, oldBinId, existing.pjobcardno]
-          );
-          if (!otherSetup.length) {
-            await setBinLive(client, { id: old.id, actor, clear: true });
-          }
-        }
-      }
-      const keepQty = Number(bin.qty) || 0;
-      await setBinLive(client, {
-        id: bin.id,
-        pjobcardno: jc,
-        qty: keepQty,
-        lid: bin.lid,
-        actor,
-      });
-
-      const mapped = colsForProcessRole(binRole, bin.id, bin.code);
-      const nextData = {
-        ...prevData,
-        balance_qty: keepQty,
-        code: bin.code,
-        setup: setup || prevData.setup === true,
-        bin_role: binRole,
-      };
-      delete nextData.end_code;
-      delete nextData.start_code;
-      nextData[mapped.codeKey] = bin.code;
-      if (machine) nextData.machine = machine;
-      else delete nextData.machine;
-      if (stage) nextData.stage = stage;
-      else delete nextData.stage;
-
-      const { rows } = await client.query(
-        `UPDATE ${T.BIN_MANAGE}
-         SET start_bin = $2, end_bin = $3, pjobcardno = $4, remark = $5, data = $6::jsonb,
-             updated_by = $7, updated_at = NOW()
-         WHERE id = $1
-         RETURNING *`,
-        [
-          rowId,
-          mapped.start_bin,
-          mapped.end_bin,
-          jc,
-          remark,
-          JSON.stringify(nextData),
-          actor,
-        ]
-      );
-      const saved = rows[0];
-      return {
-        ...saved,
-        id: Number(saved.id),
-        start_bin: saved.start_bin != null ? Number(saved.start_bin) : null,
-        end_bin: saved.end_bin != null ? Number(saved.end_bin) : null,
-        qty: saved.qty != null ? Number(saved.qty) : null,
-      };
+    if (Number(existing.bindocno) > 0) {
+      throw httpError(409, "This row was created by Production Entry. Change it from Production Entry.");
     }
 
-    if (type === "location") {
-      const binIdNew = binId(input.end_bin ?? input.bin_id ?? existing.end_bin);
-      const lid = Number(input.lid ?? prevData.lid);
-      if (!binIdNew) throw httpError(400, "Bin is required.");
-      if (!(lid > 0)) throw httpError(400, "Location is required.");
-      const bin = await loadBinById(binIdNew, { forUpdate: true, client });
-      if (!bin) throw httpError(404, "Bin not found.");
-      let locationNo = String(input.location_no || "").trim() || prevData.location_no || null;
-      if (!locationNo || Number(prevData.lid) !== lid) {
-        const { rows: locRows } = await client.query(
-          `SELECT location_no FROM ${IMS_TABLES.LOCATION_MASTER}
-           WHERE location_id = $1 LIMIT 1`,
-          [lid]
-        );
-        if (locRows[0]?.location_no) locationNo = String(locRows[0].location_no).trim();
-      }
-      await client.query(
-        `UPDATE ${TM} SET lid = $2, updated_by = $3, updated_at = NOW() WHERE id = $1`,
-        [bin.id, lid, actor]
-      );
-      const nextData = {
-        ...prevData,
-        lid,
-        code: bin.code,
-        ...(locationNo ? { location_no: locationNo } : {}),
-      };
-      const { rows } = await client.query(
-        `UPDATE ${T.BIN_MANAGE}
-         SET end_bin = $2, remark = $3, data = $4::jsonb, updated_by = $5, updated_at = NOW()
-         WHERE id = $1
-         RETURNING *`,
-        [rowId, Number(bin.id), remark, JSON.stringify(nextData), actor]
-      );
-      const saved = rows[0];
-      return {
-        ...saved,
-        id: Number(saved.id),
-        end_bin: Number(saved.end_bin),
-        lid,
-      };
-    }
+    const remark = resolveRemark(input);
+    // Assign setup rows keep their [setup] marker (isSetupRow reads it).
+    const note =
+      String(existing.type || "").toLowerCase() === "assign"
+        ? noteWithMarkers({
+            remark,
+            setup: isSetupRow(existing),
+            maccode: existing.maccode != null ? Number(existing.maccode) : null,
+          })
+        : remark;
 
-    // transfer / relieve — remark only
     const { rows } = await client.query(
-      `UPDATE ${T.BIN_MANAGE}
-       SET remark = $2, updated_by = $3, updated_at = NOW()
-       WHERE id = $1
+      `UPDATE ${T.BIN_TRANSACTION}
+       SET note = $2, usere = $3, datee = NOW()
+       WHERE docno = $1
        RETURNING *`,
-      [rowId, remark, actor]
+      [rowId, note, actor]
     );
-    const saved = rows[0];
-    return {
-      ...saved,
-      id: Number(saved.id),
-      start_bin: saved.start_bin != null ? Number(saved.start_bin) : null,
-      end_bin: saved.end_bin != null ? Number(saved.end_bin) : null,
-      qty: saved.qty != null ? Number(saved.qty) : null,
-    };
+    return withRegisterAliases(rows[0]);
   });
 }
 
-const BIN_OCCUPIED = `(NULLIF(TRIM(COALESCE(t.pjobcardno, '')), '') IS NOT NULL OR COALESCE(t.qty, 0) > 0)`;
-const BIN_VACANT = `(NULLIF(TRIM(COALESCE(t.pjobcardno, '')), '') IS NULL AND COALESCE(t.qty, 0) = 0)`;
+/** Live stock = aqty − mqty */
+const BIN_LIVE_QTY = `GREATEST(COALESCE(t.aqty, 0) - COALESCE(t.mqty, 0), 0)`;
+const BIN_OCCUPIED = `(NULLIF(TRIM(COALESCE(t.pjobcardno, '')), '') IS NOT NULL OR ${BIN_LIVE_QTY} > 0)`;
+const BIN_VACANT = `(NULLIF(TRIM(COALESCE(t.pjobcardno, '')), '') IS NULL AND ${BIN_LIVE_QTY} = 0)`;
+/** Natural code order: PRD_A_1, PRD_A_2 … PRD_A_10 (not 1, 10, 2). */
+const CODE_NATURAL_ORDER = `regexp_replace(COALESCE(t.code, ''), '[0-9]+$', ''),
+  COALESCE(NULLIF(substring(COALESCE(t.code, '') from '[0-9]+$'), '')::bigint, 0),
+  t.code ASC NULLS LAST, t.id ASC`;
+const cmpBinCode = (a, b) => String(a || "").localeCompare(String(b || ""), undefined, { numeric: true, sensitivity: "base" });
 /** Live JC linked, qty still 0 — waiting for production entry (not register rows). */
-const BIN_PENDING_LIVE = `NULLIF(TRIM(COALESCE(t.pjobcardno, '')), '') IS NOT NULL AND COALESCE(t.qty, 0) = 0`;
+const BIN_PENDING_LIVE = `NULLIF(TRIM(COALESCE(t.pjobcardno, '')), '') IS NOT NULL AND ${BIN_LIVE_QTY} = 0`;
 
 const POOL_FILTERS = new Set(["all", "vacant", "occupied"]);
 
-function mapBinManageRow(r) {
-  const data = r.data && typeof r.data === "object" ? { ...r.data } : {};
-  if (r.location_no && !data.location_no) data.location_no = r.location_no;
-  const startCode = data.start_code || r.start_bin_code || null;
-  const endCode = data.end_code || data.code || r.end_bin_code || null;
-  if (startCode && !data.start_code) data.start_code = startCode;
-  if (endCode && !data.code) data.code = endCode;
-  if (endCode && !data.end_code) data.end_code = endCode;
+/** Live tray ↔ PE: production ref = first PE docno → run / next process. */
+const LIVE_PE_JOINS = `
+     LEFT JOIN ${T.ENTRY} e
+       ON LOWER(TRIM(COALESCE(t.entrytype, ''))) = 'production'
+      AND NULLIF(TRIM(COALESCE(t.pjobcardno, '')), '') IS NOT NULL
+      AND TRIM(COALESCE(t.ref, '')) ~ '^[0-9]+$'
+      AND e.docno = TRIM(t.ref)::int
+     LEFT JOIN ${E.PROCESS_MASTER} rp ON rp.proccode = e.rproc
+     LEFT JOIN ${E.PROCESS_MASTER} np ON np.proccode = e.nproc`;
+
+const LIVE_PE_SELECT = `e.rproc AS run_proc, rp.procname AS run_proc_name,
+            e.nproc AS next_proc, np.procname AS next_proc_name`;
+
+function mapTrayPoolRow(r) {
+  const aqty = Number(r.aqty) || 0;
+  const mqty = Number(r.mqty) || 0;
+  const qty = Math.max(0, aqty - mqty);
+  const locid = r.locid != null ? Number(r.locid) : null;
   return {
-    ...r,
     id: Number(r.id),
-    start_bin: r.start_bin != null ? Number(r.start_bin) : null,
-    end_bin: r.end_bin != null ? Number(r.end_bin) : null,
-    qty: r.qty != null ? Number(r.qty) : null,
-    location_no: r.location_no || data.location_no || null,
-    data,
+    code: r.code,
+    pjobcardno: r.pjobcardno || null,
+    entrytype: r.entrytype ? String(r.entrytype).trim() : null,
+    ref: r.ref != null && String(r.ref).trim() ? String(r.ref).trim() : null,
+    aqty,
+    mqty,
+    qty,
+    locid,
+    lid: locid,
+    location_no: r.location_no ? String(r.location_no).trim() : null,
+    ...peJoinFields(r),
+    ...(r.pending != null ? { pending: r.pending } : {}),
+    ...(r.occupied != null ? { occupied: r.occupied === true || r.occupied === "t" } : {}),
   };
 }
 
 /**
  * Pending = live PRD bins with JC but qty 0 (awaiting production).
- * Register rows (prod_bin_manage) always stay on Register — not here.
+ * Register = DB prod_bin_transaction only.
  */
 export async function listBinManagePending({
   page = 1,
@@ -939,26 +1198,23 @@ export async function listBinManagePending({
   }
 
   const rows = await dbQuery(
-    `SELECT t.id, t.code, t.pjobcardno, t.qty, t.lid, loc.location_no,
+    `SELECT t.id, t.code, t.pjobcardno, t.entrytype, t.ref, t.aqty, t.mqty, t.locid, loc.location_no,
+            ${LIVE_PE_SELECT},
             COUNT(*) OVER()::int AS _total
      FROM ${TM} t
-     LEFT JOIN ${IMS_TABLES.LOCATION_MASTER} loc ON loc.location_id = t.lid
+     LEFT JOIN ${IMS_TABLES.LOCATION_MASTER} loc ON loc.location_id = t.locid
+     ${LIVE_PE_JOINS}
      WHERE ${where.join(" AND ")}
-     ORDER BY t.code ASC NULLS LAST, t.id ASC
+     ORDER BY ${CODE_NATURAL_ORDER}
      LIMIT $${i++} OFFSET $${i++}`,
     [...vals, safeLimit, offset]
   );
   const total = Number(rows[0]?._total) || 0;
+  const data = await withJcQtyKg(
+    rows.map(({ _total, ...r }) => mapTrayPoolRow({ ...r, pending: true }))
+  );
   return {
-    data: rows.map(({ _total, ...r }) => ({
-      id: Number(r.id),
-      code: r.code,
-      pjobcardno: r.pjobcardno || null,
-      qty: r.qty != null ? Number(r.qty) : 0,
-      lid: r.lid != null ? Number(r.lid) : null,
-      location_no: r.location_no ? String(r.location_no).trim() : null,
-      pending: true,
-    })),
+    data,
     total,
     page: safePage,
     limit: safeLimit,
@@ -976,10 +1232,23 @@ export async function binManageReportSummary() {
      FROM ${TM} t
      WHERE ${ACTIVE_BIN}`
   );
+  // Occupied bins per JC (bins holding qty without a JC → pjobcardno null)
+  const jcRows = await dbQuery(
+    `SELECT NULLIF(TRIM(COALESCE(t.pjobcardno, '')), '') AS pjobcardno,
+            COUNT(*)::int AS count
+     FROM ${TM} t
+     WHERE ${ACTIVE_BIN} AND ${BIN_OCCUPIED}
+     GROUP BY 1
+     ORDER BY 1 NULLS LAST`
+  );
   return {
     total_count: Number(row?.total_count) || 0,
     vacant_count: Number(row?.vacant_count) || 0,
     occupied_count: Number(row?.occupied_count) || 0,
+    by_jc: (jcRows || []).map((r) => ({
+      pjobcardno: r.pjobcardno || null,
+      count: Number(r.count) || 0,
+    })),
   };
 }
 
@@ -989,6 +1258,8 @@ export async function binManageReportBins({
   limit = 100,
   pool = "all",
   search = null,
+  /** Exact JC filter; "__none__" = occupied bins without JC. */
+  pjobcardno = null,
 } = {}) {
   const safePage = Math.max(1, Number(page) || 1);
   const safeLimit = Math.min(2000, Math.max(1, Number(limit) || 100));
@@ -1005,6 +1276,14 @@ export async function binManageReportBins({
   if (poolKey === "vacant") where.push(BIN_VACANT);
   else if (poolKey === "occupied") where.push(BIN_OCCUPIED);
 
+  const jcFilter = pjobcardno != null ? String(pjobcardno).trim() : "";
+  if (jcFilter === "__none__") {
+    where.push(`NULLIF(TRIM(COALESCE(t.pjobcardno, '')), '') IS NULL`);
+  } else if (jcFilter) {
+    where.push(`TRIM(COALESCE(t.pjobcardno, '')) = $${i++}`);
+    vals.push(jcFilter);
+  }
+
   if (search && String(search).trim()) {
     where.push(`(t.code ILIKE $${i} OR t.pjobcardno ILIKE $${i} OR t.id::text ILIKE $${i})`);
     vals.push(`%${String(search).trim()}%`);
@@ -1012,27 +1291,22 @@ export async function binManageReportBins({
   }
 
   const rows = await dbQuery(
-    `SELECT t.id, t.code, t.pjobcardno, t.qty, t.lid, loc.location_no,
+    `SELECT t.id, t.code, t.pjobcardno, t.entrytype, t.ref, t.aqty, t.mqty, t.locid, loc.location_no,
             (${BIN_OCCUPIED}) AS occupied,
+            ${LIVE_PE_SELECT},
             COUNT(*) OVER()::int AS _total
      FROM ${TM} t
-     LEFT JOIN ${IMS_TABLES.LOCATION_MASTER} loc ON loc.location_id = t.lid
+     LEFT JOIN ${IMS_TABLES.LOCATION_MASTER} loc ON loc.location_id = t.locid
+     ${LIVE_PE_JOINS}
      WHERE ${where.join(" AND ")}
-     ORDER BY t.code ASC NULLS LAST, t.id ASC
+     ORDER BY ${CODE_NATURAL_ORDER}
      LIMIT $${i++} OFFSET $${i++}`,
     [...vals, safeLimit, offset]
   );
   const total = Number(rows[0]?._total) || 0;
+  const data = await withJcQtyKg(rows.map(({ _total, ...r }) => mapTrayPoolRow(r)));
   return {
-    data: rows.map(({ _total, ...r }) => ({
-      id: Number(r.id),
-      code: r.code,
-      pjobcardno: r.pjobcardno || null,
-      qty: r.qty != null ? Number(r.qty) : 0,
-      lid: r.lid != null ? Number(r.lid) : null,
-      location_no: r.location_no ? String(r.location_no).trim() : null,
-      occupied: r.occupied === true || r.occupied === "t",
-    })),
+    data,
     total,
     page: safePage,
     limit: safeLimit,
@@ -1040,29 +1314,33 @@ export async function binManageReportBins({
   };
 }
 
-export async function softDeleteBinManage({ id, actor = null }) {
-  const rowId = Number(id);
-  if (!(rowId > 0)) throw httpError(400, "id is required.");
+/** Hard-delete a bin register row. */
+export async function hardDeleteBinManage({ id, actor = null }) {
+  const rowId = resolveDocno(id);
+  if (!rowId) throw httpError(400, "id is required.");
 
   return withTransaction(async (client) => {
     const { rows: existingRows } = await client.query(
-      `SELECT * FROM ${T.BIN_MANAGE} WHERE id = $1 AND is_deleted = false FOR UPDATE`,
+      `SELECT * FROM ${T.BIN_TRANSACTION} WHERE docno = $1 FOR UPDATE`,
       [rowId]
     );
     const existing = existingRows[0];
     if (!existing) throw httpError(404, "Register row not found.");
+    // PE ledger rows are netted by pairsFromPeRegister — deleting one corrupts PE bin history.
+    if (Number(existing.bindocno) > 0) {
+      throw httpError(409, "This row was created by Production Entry. Change or delete it from Production Entry.");
+    }
 
-    const data = existing.data && typeof existing.data === "object" ? existing.data : {};
-    // Setup assign (qty 0): free live JC only when no other active setup still uses this bin+JC.
-    if (String(existing.type).toLowerCase() === "assign" && data.setup === true) {
-      const liveId = Number(existing.end_bin) || Number(existing.start_bin);
+    if (String(existing.type).toLowerCase() === "assign" && isSetupRow(existing)) {
+      const liveId = Number(existing.outbin) || Number(existing.inbin);
       if (liveId > 0) {
         const { rows: otherSetup } = await client.query(
-          `SELECT id FROM ${T.BIN_MANAGE}
-           WHERE is_deleted = false AND id <> $1 AND type = 'assign'
-             AND (end_bin = $2 OR start_bin = $2)
+          `SELECT docno FROM ${T.BIN_TRANSACTION}
+           WHERE docno <> $1 AND type = 'assign'
+             AND (outbin = $2 OR inbin = $2)
              AND pjobcardno IS NOT DISTINCT FROM $3
-             AND COALESCE(data->>'setup', '') = 'true'
+             AND COALESCE(qty, 0) = 0
+             AND (maccode IS NOT NULL OR note ILIKE '%setup%')
            LIMIT 1`,
           [rowId, liveId, existing.pjobcardno]
         );
@@ -1071,7 +1349,7 @@ export async function softDeleteBinManage({ id, actor = null }) {
           if (
             bin &&
             jcKey(bin.pjobcardno) === jcKey(existing.pjobcardno) &&
-            !(Number(bin.qty) > 0)
+            !(liveBal(bin) > 0)
           ) {
             await setBinLive(client, { id: bin.id, actor, clear: true });
           }
@@ -1080,14 +1358,12 @@ export async function softDeleteBinManage({ id, actor = null }) {
     }
 
     const { rows } = await client.query(
-      `UPDATE ${T.BIN_MANAGE}
-       SET is_deleted = true, deleted_by = $2, deleted_at = NOW(), updated_by = $2, updated_at = NOW()
-       WHERE id = $1 AND is_deleted = false
-       RETURNING id`,
-      [rowId, actor]
+      `DELETE FROM ${T.BIN_TRANSACTION} WHERE docno = $1 RETURNING docno`,
+      [rowId]
     );
     if (!rows[0]) throw httpError(404, "Register row not found.");
-    return { id: Number(rows[0].id) };
+    const docno = Number(rows[0].docno);
+    return { docno, id: docno };
   });
 }
 
@@ -1100,53 +1376,49 @@ export async function listLinkedSetupBins({ pjobcardno, machine = null, stage = 
   if (!jc) return { role: null, starts: [], ends: [], pairs: [] };
 
   const mac = Number(machine) > 0 ? Number(machine) : null;
-  const st = Number(stage) > 0 ? Number(stage) : null;
   const vals = [jc];
   let i = 2;
   let where = `
-    m.is_deleted = false
-    AND LOWER(TRIM(m.type)) = 'assign'
+    LOWER(TRIM(m.type)) = 'assign'
     AND m.pjobcardno = $1
-    AND COALESCE(m.data->>'setup', '') = 'true'
+    AND COALESCE(m.qty, 0) = 0
+    AND (m.maccode IS NOT NULL OR m.note ILIKE '%setup%')
   `;
   if (mac) {
-    where += ` AND (m.data->>'machine') ~ '^[0-9]+$' AND (m.data->>'machine')::int = $${i++}`;
+    where += ` AND m.maccode = $${i++}`;
     vals.push(mac);
-  }
-  if (st) {
-    where += ` AND (m.data->>'stage') ~ '^[0-9]+$' AND (m.data->>'stage')::int = $${i++}`;
-    vals.push(st);
   }
 
   let rows = await dbQuery(
-    `SELECT m.id, m.start_bin, m.end_bin, m.data,
-            LOWER(TRIM(COALESCE(m.data->>'bin_role', ''))) AS bin_role,
-            sb.id AS s_id, sb.code AS s_code, sb.qty AS s_qty, sb.pjobcardno AS s_jc,
-            eb.id AS e_id, eb.code AS e_code, eb.qty AS e_qty, eb.pjobcardno AS e_jc
-     FROM ${T.BIN_MANAGE} m
-     LEFT JOIN ${TM} sb ON sb.id = m.start_bin
-     LEFT JOIN ${TM} eb ON eb.id = m.end_bin
+    `SELECT m.docno, m.inbin, m.outbin, m.maccode, m.note,
+            sb.id AS s_id, sb.code AS s_code,
+            GREATEST(COALESCE(sb.aqty, 0) - COALESCE(sb.mqty, 0), 0) AS s_qty, sb.pjobcardno AS s_jc,
+            eb.id AS e_id, eb.code AS e_code,
+            GREATEST(COALESCE(eb.aqty, 0) - COALESCE(eb.mqty, 0), 0) AS e_qty, eb.pjobcardno AS e_jc
+     FROM ${T.BIN_TRANSACTION} m
+     LEFT JOIN ${TM} sb ON sb.id = m.inbin
+     LEFT JOIN ${TM} eb ON eb.id = m.outbin
      WHERE ${where}
-     ORDER BY m.id DESC
+     ORDER BY m.docno DESC
      LIMIT 40`,
     vals
   );
 
-  // Fallback: JC only (machine/stage filter empty)
-  if (!rows.length && (mac || st)) {
+  if (!rows.length && mac) {
     rows = await dbQuery(
-      `SELECT m.id, m.start_bin, m.end_bin, m.data,
-              LOWER(TRIM(COALESCE(m.data->>'bin_role', ''))) AS bin_role,
-              sb.id AS s_id, sb.code AS s_code, sb.qty AS s_qty, sb.pjobcardno AS s_jc,
-              eb.id AS e_id, eb.code AS e_code, eb.qty AS e_qty, eb.pjobcardno AS e_jc
-       FROM ${T.BIN_MANAGE} m
-       LEFT JOIN ${TM} sb ON sb.id = m.start_bin
-       LEFT JOIN ${TM} eb ON eb.id = m.end_bin
-       WHERE m.is_deleted = false
-         AND LOWER(TRIM(m.type)) = 'assign'
+      `SELECT m.docno, m.inbin, m.outbin, m.maccode, m.note,
+              sb.id AS s_id, sb.code AS s_code,
+              GREATEST(COALESCE(sb.aqty, 0) - COALESCE(sb.mqty, 0), 0) AS s_qty, sb.pjobcardno AS s_jc,
+              eb.id AS e_id, eb.code AS e_code,
+              GREATEST(COALESCE(eb.aqty, 0) - COALESCE(eb.mqty, 0), 0) AS e_qty, eb.pjobcardno AS e_jc
+       FROM ${T.BIN_TRANSACTION} m
+       LEFT JOIN ${TM} sb ON sb.id = m.inbin
+       LEFT JOIN ${TM} eb ON eb.id = m.outbin
+       WHERE LOWER(TRIM(m.type)) = 'assign'
          AND m.pjobcardno = $1
-         AND COALESCE(m.data->>'setup', '') = 'true'
-       ORDER BY m.id DESC
+         AND COALESCE(m.qty, 0) = 0
+         AND (m.maccode IS NOT NULL OR m.note ILIKE '%setup%')
+       ORDER BY m.docno DESC
        LIMIT 40`,
       [jc]
     );
@@ -1159,20 +1431,22 @@ export async function listLinkedSetupBins({ pjobcardno, machine = null, stage = 
 
   const asBin = (id, code, qty, pjc) => {
     if (!(Number(id) > 0)) return null;
+    const aqty = qty != null ? Number(qty) : 0;
     return {
       id: Number(id),
       code: String(code || "").trim() || `BIN ${id}`,
-      qty: qty != null ? Number(qty) : 0,
+      aqty,
+      qty: aqty,
       pjobcardno: pjc || null,
-      occupied: Boolean(pjc) || Number(qty) > 0,
+      occupied: Boolean(pjc) || aqty > 0,
     };
   };
 
   for (const r of rows) {
-    const br = String(r.bin_role || "").trim().toLowerCase() || null;
+    const br = inferBinRole(r);
     if (!role && br) role = br;
-    const start = asBin(r.s_id || r.start_bin, r.s_code || r.data?.start_code, r.s_qty, r.s_jc);
-    const end = asBin(r.e_id || r.end_bin, r.e_code || r.data?.end_code || r.data?.code, r.e_qty, r.e_jc);
+    const start = asBin(r.s_id || r.inbin, r.s_code, r.s_qty, r.s_jc);
+    const end = asBin(r.e_id || r.outbin, r.e_code, r.e_qty, r.e_jc);
 
     if (br === "mid" && start && end) {
       pairs.push({ start, end });
@@ -1182,7 +1456,6 @@ export async function listLinkedSetupBins({ pjobcardno, machine = null, stage = 
       if (!startMap.has(start.id)) startMap.set(start.id, start);
       continue;
     }
-    // process START (or legacy) → end_bin
     if (end) {
       if (!endMap.has(end.id)) endMap.set(end.id, end);
     } else if (start && br !== "end") {
@@ -1204,24 +1477,987 @@ export async function listLinkedSetupBins({ pjobcardno, machine = null, stage = 
   };
 }
 
-/** Bin ledger lines created from a Production Entry (data.source + data.docno). */
+/** Display kg = gweight × qty (no RM issue %). */
+function binQtyKg(gweight, qty) {
+  const kg = Number(gweight) * Number(qty);
+  if (!(kg > 0) || !Number.isFinite(kg)) return null;
+  return Math.round(kg * 1000) / 1000;
+}
+
+/** JC itemdcode → { gweight, itemdcode, item_code } from IMS map. */
+function metaFromItemMap(itemMap, rawDcode) {
+  if (rawDcode == null) return { gweight: null, itemdcode: null, item_code: null };
+  const dcode = Number(rawDcode) > 0 ? Number(rawDcode) : rawDcode;
+  const info = itemMap?.get?.(canonicalCode(dcode)) || {};
+  const w = Number(info.gweight);
+  return {
+    gweight: Number.isFinite(w) && w > 0 ? w : null,
+    itemdcode: dcode,
+    item_code: info.item_code ? String(info.item_code).trim() : String(dcode),
+  };
+}
+
+/** Item master gweight for a JC (per-pc kg). */
+async function itemGweightForJc(jc) {
+  if (!jc) return null;
+  try {
+    const rows = await dbQuery(
+      `SELECT itemdcode FROM ${T.JC}
+       WHERE pjobcardno = $1 AND COALESCE(is_deleted, false) = false
+       ORDER BY docno DESC LIMIT 1`,
+      [jc],
+    );
+    const { itemMap } = await getImsMapsSafe();
+    return metaFromItemMap(itemMap, rows?.[0]?.itemdcode).gweight;
+  } catch {
+    return null;
+  }
+}
+
+/** Attach item_code / gweight / kg from JC item (same formula as PE). */
+async function withJcQtyKg(rows = []) {
+  const list = Array.isArray(rows) ? rows : [];
+  if (!list.length) return list;
+  const jcs = [...new Set(list.map((r) => String(r?.pjobcardno || "").trim()).filter(Boolean))];
+  const metaByJc = new Map();
+  if (jcs.length) {
+    try {
+      const jcRows = await dbQuery(
+        `SELECT DISTINCT ON (pjobcardno) pjobcardno, itemdcode FROM ${T.JC}
+         WHERE pjobcardno = ANY($1::text[]) AND COALESCE(is_deleted, false) = false
+         ORDER BY pjobcardno, docno DESC`,
+        [jcs],
+      );
+      const { itemMap } = await getImsMapsSafe();
+      for (const row of jcRows || []) {
+        metaByJc.set(String(row.pjobcardno || "").trim(), metaFromItemMap(itemMap, row.itemdcode));
+      }
+    } catch {
+      /* leave empty — rows get null item/kg */
+    }
+  }
+  return list.map((r) => {
+    const meta = metaByJc.get(String(r?.pjobcardno || "").trim()) || {};
+    const gweight = meta.gweight ?? null;
+    const qty = Number(r?.qty) || 0;
+    const kg = binQtyKg(gweight, qty);
+    const hasLive = r?.aqty != null && r?.mqty != null;
+    return {
+      ...r,
+      gweight,
+      kg,
+      itemdcode: meta.itemdcode ?? null,
+      item_code: meta.item_code ?? null,
+      qty_tip: hasLive ? `aqty − mqty → ${Number(r.aqty) || 0} − ${Number(r.mqty) || 0} = ${qty}` : null,
+      kg_tip: kg != null ? `gweight × qty → ${gweight} × ${qty} = ${kg} kg` : null,
+    };
+  });
+}
+
+/** PE join fields on register row (run / next process names). */
+function peJoinFields(r = {}) {
+  const run = Number(r.run_proc);
+  const next = Number(r.next_proc);
+  return {
+    run_proc: run > 0 ? run : null,
+    run_proc_name: r.run_proc_name ? String(r.run_proc_name).trim() : null,
+    next_proc: next > 0 ? next : null,
+    next_proc_name: r.next_proc_name ? String(r.next_proc_name).trim() : null,
+  };
+}
+
+/**
+ * Entry picker candidates: same JC · machine setup · free.
+ * role=output → free or same JC (top-up); role=input → same JC with stock preferred.
+ */
+export async function listEntryBinOptions({
+  pjobcardno = null,
+  machine = null,
+  role = "output",
+  search = null,
+  limit = 80,
+} = {}) {
+  const jc = jcKey(pjobcardno);
+  const mac = Number(machine) > 0 ? Number(machine) : null;
+  const want = String(role || "output").toLowerCase() === "input" ? "input" : "output";
+  const safeLimit = Math.min(200, Math.max(1, Number(limit) || 80));
+  const q = String(search || "").trim();
+  const byId = new Map();
+  const gweight = await itemGweightForJc(jc);
+
+  const push = (row, group) => {
+    const id = Number(row?.id);
+    if (!(id > 0) || byId.has(id)) return;
+    const qty =
+      row.qty != null
+        ? Math.max(0, Number(row.qty) || 0)
+        : Math.max(0, (Number(row.aqty) || 0) - (Number(row.mqty) || 0));
+    const pjc = row.pjobcardno || null;
+    const occupied = row.occupied === true || Boolean(pjc) || qty > 0;
+    const code = String(row.code || "").trim() || `BIN ${id}`;
+    const kg = group === "same_jc" && qty > 0 ? binQtyKg(gweight, qty) : null;
+    // No "JC" in label — qty + kg only (info). Free / Machine / linked otherwise.
+    const tag =
+      group === "same_jc"
+        ? qty > 0
+          ? `qty ${qty}${kg != null ? ` · ${kg} kg` : ""}`
+          : "Linked"
+        : group === "machine"
+          ? "Machine"
+          : "Free";
+    byId.set(id, {
+      id,
+      code,
+      pjobcardno: pjc,
+      aqty: Number(row.aqty) || 0,
+      mqty: Number(row.mqty) || 0,
+      qty,
+      kg,
+      locid: row.locid != null ? Number(row.locid) : null,
+      occupied,
+      group,
+      label: `${code} · ${tag}`,
+    });
+  };
+
+  if (jc) {
+    const same = await dbQuery(
+      `SELECT t.id, t.code, t.pjobcardno, t.aqty, t.mqty, t.locid,
+              ${BIN_LIVE_QTY} AS qty,
+              (${BIN_OCCUPIED}) AS occupied
+       FROM ${TM} t
+       WHERE ${ACTIVE_BIN} AND t.pjobcardno = $1
+       ORDER BY ${BIN_LIVE_QTY} DESC, ${CODE_NATURAL_ORDER}
+       LIMIT $2`,
+      [jc, safeLimit]
+    );
+    for (const r of same || []) {
+      if (want === "input" && !(Number(r.qty) > 0) && !(r.pjobcardno)) continue;
+      push(r, "same_jc");
+    }
+
+    const linked = await listLinkedSetupBins({ pjobcardno: jc, machine: mac });
+    for (const b of linked.ends || []) push(b, mac ? "machine" : "same_jc");
+    for (const b of linked.starts || []) push(b, mac ? "machine" : "same_jc");
+    for (const p of linked.pairs || []) {
+      if (p.start) push(p.start, mac ? "machine" : "same_jc");
+      if (p.end) push(p.end, mac ? "machine" : "same_jc");
+    }
+  }
+
+  if (want === "output" || !jc) {
+    const vals = [];
+    let i = 1;
+    const where = [ACTIVE_BIN, BIN_VACANT];
+    if (q) {
+      where.push(`(t.code ILIKE $${i} OR t.id::text ILIKE $${i})`);
+      vals.push(`%${q}%`);
+      i++;
+    }
+    const free = await dbQuery(
+      `SELECT t.id, t.code, t.pjobcardno, t.aqty, t.mqty, t.locid,
+              ${BIN_LIVE_QTY} AS qty, false AS occupied
+       FROM ${TM} t
+       WHERE ${where.join(" AND ")}
+       ORDER BY ${CODE_NATURAL_ORDER}
+       LIMIT $${i}`,
+      [...vals, safeLimit]
+    );
+    for (const r of free || []) push(r, "free");
+  } else if (q) {
+    const found = await dbQuery(
+      `SELECT t.id, t.code, t.pjobcardno, t.aqty, t.mqty, t.locid,
+              ${BIN_LIVE_QTY} AS qty,
+              (${BIN_OCCUPIED}) AS occupied
+       FROM ${TM} t
+       WHERE ${ACTIVE_BIN}
+         AND (t.code ILIKE $1 OR t.pjobcardno ILIKE $1 OR t.id::text ILIKE $1)
+       ORDER BY ${CODE_NATURAL_ORDER}
+       LIMIT $2`,
+      [`%${q}%`, safeLimit]
+    );
+    for (const r of found || []) {
+      const live = Number(r.qty) || 0;
+      const group = jc && jcKey(r.pjobcardno) === jc ? "same_jc" : live > 0 ? "same_jc" : "free";
+      push(r, group);
+    }
+  }
+
+  let data = [...byId.values()];
+  if (q) {
+    const needle = q.toLowerCase();
+    data = data.filter((r) =>
+      [r.code, r.pjobcardno, r.label, String(r.id)].some((v) => String(v || "").toLowerCase().includes(needle))
+    );
+  }
+  data.sort((a, b) => {
+    const rank = { same_jc: 0, machine: 1, free: 2 };
+    return (rank[a.group] ?? 9) - (rank[b.group] ?? 9) || cmpBinCode(a.code, b.code);
+  });
+  return { data: data.slice(0, safeLimit), total: Math.min(data.length, safeLimit) };
+}
+
+/** Parse `id:qty, id:qty` (and legacy `CODE:qty`) from prod_entry.inbin/outbin. */
+function parseEntryBinPairs(raw) {
+  const text = String(raw || "").trim();
+  if (!text) return [];
+  const out = [];
+  for (const part of text.split(/→|,/)) {
+    const s = String(part || "").trim();
+    if (!s) continue;
+    const m = s.match(/^(\d+)\s*:\s*(\d+(?:\.\d+)?)$/);
+    if (m) {
+      out.push({ id: Number(m[1]), qty: Number(m[2]) || 0 });
+      continue;
+    }
+    const legacy = s.match(/^(.+?)(?::\s*(\d+(?:\.\d+)?))?$/);
+    if (legacy?.[1]) {
+      out.push({
+        code: String(legacy[1]).trim(),
+        qty: legacy[2] != null ? Number(legacy[2]) || 0 : 0,
+      });
+    }
+  }
+  return out;
+}
+
+async function resolveEntryBinPair(p, client) {
+  const qty = Math.max(0, Number(p?.qty) || 0);
+  if (Number(p?.id) > 0) return { id: Number(p.id), qty };
+  if (p?.code) {
+    const bin = await loadBinByCode(p.code, { forUpdate: true, client });
+    if (!bin) throw httpError(404, `Bin ${p.code} not found.`);
+    return { id: Number(bin.id), qty };
+  }
+  return null;
+}
+
+/** Append-only PE ledger row (never overwrite prior register history). */
+async function insertPeLedger(client, row = {}) {
+  const pe = Number(row.bindocno) > 0 ? Number(row.bindocno) : null;
+  const action = String(row.action || "apply").trim().toLowerCase() || "apply";
+  const bal = row.bal_after != null && Number.isFinite(Number(row.bal_after)) ? Number(row.bal_after) : null;
+  const noteParts = [
+    pe ? `PE#${pe}` : "PE",
+    `action=${action}`,
+    bal != null ? `bal_after=${bal}` : null,
+    row._startCode ? `in=${row._startCode}` : null,
+    row._endCode ? `out=${row._endCode}` : null,
+  ].filter(Boolean);
+  return insertRegister(client, {
+    type: row.type,
+    pjobcardno: row.pjobcardno || null,
+    maccode: row.maccode != null ? Number(row.maccode) : null,
+    bindocno: pe,
+    inbin: row.inbin != null ? Number(row.inbin) : null,
+    outbin: row.outbin != null ? Number(row.outbin) : null,
+    qty: Math.max(0, Number(row.qty) || 0),
+    note: noteParts.join("|"),
+    actor: row.actor || null,
+    _startCode: row._startCode || null,
+    _endCode: row._endCode || null,
+  });
+}
+
+/**
+ * Legacy PE rows: rebuild in/out pairs from register when inbin/outbin empty.
+ * Uses net apply−reverse qty per bin so history stays append-only.
+ */
+async function pairsFromPeRegister(client, pe) {
+  const id = Number(pe);
+  if (!(id > 0)) return { ins: [], outs: [] };
+  const q = client?.query ? (sql, params) => client.query(sql, params).then((r) => r.rows) : (sql, params) => dbQuery(sql, params);
+  const rows = await q(
+    `SELECT type, inbin, outbin, qty, note
+     FROM ${T.BIN_TRANSACTION}
+     WHERE bindocno = $1
+     ORDER BY docno ASC`,
+    [id]
+  );
+  const inNet = new Map();
+  const outNet = new Map();
+  const addNet = (map, binId, qty) => {
+    const bid = Number(binId);
+    const qn = Number(qty) || 0;
+    if (!(bid > 0) || !qn) return;
+    map.set(bid, (map.get(bid) || 0) + qn);
+  };
+  for (const r of rows || []) {
+    const type = String(r.type || "").toLowerCase();
+    const qty = Math.max(0, Number(r.qty) || 0);
+    if (!(qty > 0)) continue;
+    const note = String(r.note || "");
+    const isReverse = /action=reverse/i.test(note) || /\[PE reverse\]/i.test(note);
+    const sign = isReverse ? -1 : 1;
+    if (type === "assign" && r.outbin != null) addNet(outNet, r.outbin, sign * qty);
+    else if (type === "relieve" && r.inbin != null) addNet(inNet, r.inbin, sign * qty);
+    else if (type === "transfer") {
+      if (r.inbin != null) addNet(inNet, r.inbin, sign * qty);
+      if (r.outbin != null) addNet(outNet, r.outbin, sign * qty);
+    }
+  }
+  const ins = [...inNet.entries()].filter(([, qn]) => qn > 0).map(([bid, qn]) => ({ id: bid, qty: qn }));
+  const outs = [...outNet.entries()].filter(([, qn]) => qn > 0).map(([bid, qn]) => ({ id: bid, qty: qn }));
+  return { ins, outs };
+}
+
+/**
+ * Undo Production Entry live tray effect from stored inbin/outbin (id:qty).
+ * assign → minus out · relieve → add back in · transfer → out→in.
+ * Writes reversal register rows (append-only); never mutates prior ledger rows.
+ */
+export async function reverseProdEntryLiveBins(entry = {}, { actor = null, client = null, writeLedger = true } = {}) {
+  const run = async (c) => {
+    let inPairs = parseEntryBinPairs(entry.inbin);
+    let outPairs = parseEntryBinPairs(entry.outbin);
+    const pe = Number(entry.docno) > 0 ? Number(entry.docno) : null;
+    if (!inPairs.length && !outPairs.length && pe) {
+      const rebuilt = await pairsFromPeRegister(c, pe);
+      inPairs = rebuilt.ins;
+      outPairs = rebuilt.outs;
+    }
+    if (!inPairs.length && !outPairs.length) return null;
+
+    const jc = jcKey(entry.pjobcardno ?? entry.jc);
+    const mac = Number(entry.machine) > 0 ? Number(entry.machine) : null;
+
+    const ins = [];
+    for (const p of inPairs) {
+      const row = await resolveEntryBinPair(p, c);
+      if (row) ins.push(row);
+    }
+    const outs = [];
+    for (const p of outPairs) {
+      const row = await resolveEntryBinPair(p, c);
+      if (row) outs.push(row);
+    }
+
+    if (!ins.length && outs.length) {
+      // assign reverse = undo aqty add (not mqty++ — that ballooned ledger on every edit)
+      for (const p of outs) {
+        if (!(p.qty > 0)) continue;
+        const bin = await loadBinById(p.id, { forUpdate: true, client: c });
+        if (!bin) throw httpError(404, "Bin not found.");
+        const bal = liveBal(bin);
+        if (bal < p.qty) {
+          throw httpError(
+            400,
+            `Cannot reverse entry bins: ${bin.code} has only ${bal}; need ${p.qty}. Move stock back first.`
+          );
+        }
+        const live = await setBinLive(c, { id: p.id, subAqty: p.qty, actor });
+        if (writeLedger) {
+          await insertPeLedger(c, {
+            type: "assign",
+            bindocno: pe,
+            pjobcardno: jc,
+            maccode: mac,
+            outbin: p.id,
+            qty: p.qty,
+            actor,
+            action: "reverse",
+            bal_after: live.bal,
+            _endCode: bin.code,
+          });
+        }
+      }
+      return { mode: "assign", reversed: outs.length };
+    }
+
+    if (ins.length && !outs.length) {
+      // relieve reverse: stock was removed (then compacted onto aqty) → add back
+      for (const p of ins) {
+        if (!(p.qty > 0)) continue;
+        const bin = await loadBinById(p.id, { forUpdate: true, client: c });
+        if (!bin) throw httpError(404, "Bin not found.");
+        const live = await setBinLive(c, {
+          id: p.id,
+          pjobcardno: jc,
+          add: p.qty,
+          actor,
+          ...productionStampForBin(bin, pe),
+        });
+        if (writeLedger) {
+          await insertPeLedger(c, {
+            type: "relieve",
+            bindocno: pe,
+            pjobcardno: jc,
+            maccode: mac,
+            inbin: p.id,
+            qty: p.qty,
+            actor,
+            action: "reverse",
+            bal_after: live.bal,
+            _startCode: bin.code,
+          });
+        }
+      }
+      return { mode: "relieve", reversed: ins.length };
+    }
+
+    // Match apply: 1→N / N→1 / equal pairs (stored inbin/outbin lists can differ in length).
+    /** @type {{ inId: number, outId: number, qty: number }[]} */
+    let pairs = [];
+    if (ins.length === 1 && outs.length >= 1) {
+      pairs = outs.map((o) => ({ inId: ins[0].id, outId: o.id, qty: Math.max(0, Number(o.qty) || 0) }));
+    } else if (outs.length === 1 && ins.length >= 1) {
+      pairs = ins.map((iRow) => ({
+        inId: iRow.id,
+        outId: outs[0].id,
+        qty: Math.max(0, Number(iRow.qty) || 0),
+      }));
+    } else if (ins.length === outs.length) {
+      pairs = ins.map((iRow, i) => ({
+        inId: iRow.id,
+        outId: outs[i].id,
+        qty: Math.max(0, Number(iRow.qty) || Number(outs[i].qty) || 0),
+      }));
+    } else {
+      throw httpError(400, "Cannot reverse MID bins: need 1→N, N→1, or equal Input/Output pairs.");
+    }
+
+    let reversed = 0;
+    for (const p of pairs) {
+      if (!(p.qty > 0)) continue;
+      const out = await loadBinById(p.outId, { forUpdate: true, client: c });
+      if (!out) throw httpError(404, "Output bin not found.");
+      const bal = liveBal(out);
+      if (bal < p.qty) {
+        throw httpError(
+          400,
+          `Cannot reverse entry bins: ${out.code} has only ${bal}; need ${p.qty}. Move stock back first.`
+        );
+      }
+      // transfer reverse: out loses added stock (subAqty); in gets stock back (add)
+      const outLive = await setBinLive(c, { id: p.outId, subAqty: p.qty, actor });
+      const inBin = await loadBinById(p.inId, { forUpdate: true, client: c });
+      if (!inBin) throw httpError(404, "Input bin not found.");
+      const inLive = await setBinLive(c, {
+        id: p.inId,
+        pjobcardno: jc,
+        add: p.qty,
+        actor,
+        ...productionStampForBin(inBin, pe),
+      });
+      if (writeLedger) {
+        await insertPeLedger(c, {
+          type: "transfer",
+          bindocno: pe,
+          pjobcardno: jc,
+          maccode: mac,
+          inbin: p.inId,
+          outbin: p.outId,
+          qty: p.qty,
+          actor,
+          action: "reverse",
+          bal_after: inLive.bal,
+          _startCode: inBin.code,
+          _endCode: out.code,
+        });
+      }
+      reversed += 1;
+    }
+    return { mode: "transfer", reversed };
+  };
+
+  if (client) return run(client);
+  return withTransaction(run);
+}
+
+/**
+ * Production Entry → live tray (aqty/mqty + stamp) + append-only register ledger.
+ * Ledger rows use bindocno = PE docno and note action=apply|reverse (never overwrite).
+ * Pass `client` to join an outer transaction (create/edit/delete).
+ */
+export async function applyProdEntryLiveBins(flow = {}, { docno = null, actor = null, client = null, writeLedger = true } = {}) {
+  const mode = String(flow.mode || "").trim().toLowerCase();
+  if (!TYPES.has(mode) || mode === "location") {
+    const err = new Error("Invalid bin mode.");
+    err.statusCode = 400;
+    throw err;
+  }
+  const jc = jcKey(flow.pjobcardno ?? flow.jc);
+  if (!jc) {
+    const err = new Error("Job card is required for bin update.");
+    err.statusCode = 400;
+    throw err;
+  }
+  const pe = Number(docno) > 0 ? Number(docno) : Number(flow.docno) > 0 ? Number(flow.docno) : null;
+  const mac = Number(flow.machine ?? flow.maccode) > 0 ? Number(flow.machine ?? flow.maccode) : null;
+  const multi = Array.isArray(flow.lines) ? flow.lines.filter(Boolean) : [];
+  const lines = multi.length
+    ? multi
+    : [{ start_bin: flow.start_bin, end_bin: flow.end_bin, qty: flow.qty }];
+
+  const run = async (c) => {
+    const results = [];
+    for (const line of lines) {
+      const qty = Math.max(0, Number(line.qty ?? flow.qty) || 0);
+      if (!(qty > 0)) {
+        const err = new Error("OK quantity is required for bin update.");
+        err.statusCode = 400;
+        throw err;
+      }
+      const startId = binId(line.start_bin ?? line.inbin);
+      const endId = binId(line.end_bin ?? line.outbin);
+
+      if (mode === "assign") {
+        if (!endId) {
+          const err = new Error("Output bin is required.");
+          err.statusCode = 400;
+          throw err;
+        }
+        const bin = await loadBinById(endId, { forUpdate: true, client: c });
+        if (!bin) {
+          const err = new Error("Bin not found.");
+          err.statusCode = 404;
+          throw err;
+        }
+        const curJc = jcKey(bin.pjobcardno);
+        if (curJc && curJc !== jc) {
+          const err = new Error(`Bin already holds JC ${curJc}. Relieve or transfer first.`);
+          err.statusCode = 409;
+          throw err;
+        }
+        const live = await setBinLive(c, {
+          id: bin.id,
+          pjobcardno: jc,
+          add: qty,
+          actor,
+          ...productionStampForBin(bin, pe),
+        });
+        if (writeLedger) {
+          await insertPeLedger(c, {
+            type: "assign",
+            bindocno: pe,
+            pjobcardno: jc,
+            maccode: mac,
+            outbin: bin.id,
+            qty,
+            actor,
+            action: "apply",
+            bal_after: live.bal,
+            _endCode: bin.code,
+          });
+        }
+        results.push({ id: Number(bin.id), code: bin.code, qty, balance_qty: live.bal });
+        continue;
+      }
+
+      if (mode === "transfer") {
+        if (!startId || !endId) {
+          const err = new Error("Input and output bins are required.");
+          err.statusCode = 400;
+          throw err;
+        }
+        if (startId === endId) {
+          const err = new Error("Input and Output bin cannot be the same.");
+          err.statusCode = 400;
+          throw err;
+        }
+        const from = await loadBinById(startId, { forUpdate: true, client: c });
+        if (!from) {
+          const err = new Error("Input bin not found.");
+          err.statusCode = 404;
+          throw err;
+        }
+        const to = await loadBinById(endId, { forUpdate: true, client: c });
+        if (!to) {
+          const err = new Error("Output bin not found.");
+          err.statusCode = 404;
+          throw err;
+        }
+        const fromJc = jcKey(from.pjobcardno) || jc;
+        const fromQty = liveBal(from);
+        if (!fromJc || fromQty < qty) {
+          const err = new Error(
+            `Input bin ${from.code || ""} has only ${fromQty}; need ${qty}.`.replace(/\s+/g, " ").trim()
+          );
+          err.statusCode = 400;
+          throw err;
+        }
+        const toJc = jcKey(to.pjobcardno);
+        if (toJc && toJc !== fromJc) {
+          const err = new Error(`Output bin holds JC ${toJc}. Relieve it first.`);
+          err.statusCode = 409;
+          throw err;
+        }
+        const fromLive = await setBinLive(c, { id: from.id, minus: qty, actor });
+        const toLive = await setBinLive(c, {
+          id: to.id,
+          pjobcardno: fromJc,
+          add: qty,
+          actor,
+          ...productionStampForBin(to, pe),
+        });
+        if (writeLedger) {
+          await insertPeLedger(c, {
+            type: "transfer",
+            bindocno: pe,
+            pjobcardno: jc,
+            maccode: mac,
+            inbin: from.id,
+            outbin: to.id,
+            qty,
+            actor,
+            action: "apply",
+            bal_after: toLive.bal,
+            _startCode: from.code,
+            _endCode: to.code,
+          });
+        }
+        results.push({
+          start_bin: Number(from.id),
+          end_bin: Number(to.id),
+          qty,
+          start_balance: fromLive.bal,
+          end_balance: toLive.bal,
+        });
+        continue;
+      }
+
+      // relieve
+      if (!startId) {
+        const err = new Error("Input bin is required.");
+        err.statusCode = 400;
+        throw err;
+      }
+      const bin = await loadBinById(startId, { forUpdate: true, client: c });
+      if (!bin) {
+        const err = new Error("Bin not found.");
+        err.statusCode = 404;
+        throw err;
+      }
+      const curQty = liveBal(bin);
+      if (curQty < qty) {
+        const err = new Error(`Bin ${bin.code} has only ${curQty}; need ${qty}.`);
+        err.statusCode = 400;
+        throw err;
+      }
+      // Partial relieve: keep first production ref; full clear wipes stamp in setBinLive
+      const live = await setBinLive(c, {
+        id: bin.id,
+        minus: qty,
+        actor,
+        ...(qty < curQty ? productionStampForBin(bin, pe) : {}),
+      });
+      if (writeLedger) {
+        await insertPeLedger(c, {
+          type: "relieve",
+          bindocno: pe,
+          pjobcardno: jc,
+          maccode: mac,
+          inbin: bin.id,
+          qty,
+          actor,
+          action: "apply",
+          bal_after: live.bal,
+          _startCode: bin.code,
+        });
+      }
+      results.push({ id: Number(bin.id), code: bin.code, qty, balance_qty: live.bal });
+    }
+    return results.length === 1 ? results[0] : results;
+  };
+
+  if (client) return run(client);
+  return withTransaction(run);
+}
+
+/**
+ * Verify live tray balance for a bin (aqty − mqty).
+ * Optionally compare against expected qty; returns mismatch details.
+ */
+export async function verifyTrayLiveBalance(binRef, { expected = null, client = null } = {}) {
+  const id = binId(binRef) || null;
+  const code = !id ? binCode(binRef) : null;
+  const bin = id
+    ? await loadBinById(id, { client })
+    : code
+      ? await loadBinByCode(code, { client })
+      : null;
+  if (!bin) throw httpError(404, "Bin not found.");
+  const aqty = Number(bin.aqty) || 0;
+  const mqty = Number(bin.mqty) || 0;
+  const live = liveBal(bin);
+  const exp = expected != null ? Math.max(0, Number(expected) || 0) : null;
+  return {
+    id: Number(bin.id),
+    code: bin.code,
+    aqty,
+    mqty,
+    live,
+    expected: exp,
+    ok: exp == null ? true : live === exp,
+    delta: exp == null ? 0 : live - exp,
+  };
+}
+
+/**
+ * Sync tray ledger for PE edit.
+ * Assign (START): net-delta on output bins only — no full reverse+re-add (stops aqty ballooning).
+ * Other modes: reverse old then apply new.
+ */
+export async function syncProdEntryLiveBins({
+  prev = null,
+  flow = null,
+  docno = null,
+  actor = null,
+  client = null,
+  writeLedger = true,
+} = {}) {
+  if (!prev && !flow) return null;
+  const run = async (c) => {
+    const mode = String(flow?.mode || "").trim().toLowerCase();
+    const pe = Number(docno) > 0 ? Number(docno) : null;
+    const jc = jcKey(flow?.pjobcardno ?? flow?.jc ?? prev?.pjobcardno ?? prev?.jc);
+    const mac =
+      Number(flow?.machine ?? flow?.maccode ?? prev?.machine) > 0
+        ? Number(flow?.machine ?? flow?.maccode ?? prev?.machine)
+        : null;
+
+    /** Build transfer pair list from stored inbin/outbin (same rules as reverse). */
+    const pairsFromEntry = (entry) => {
+      const ins = parseEntryBinPairs(entry?.inbin).filter((p) => p.id > 0 && p.qty > 0);
+      const outs = parseEntryBinPairs(entry?.outbin).filter((p) => p.id > 0 && p.qty > 0);
+      if (!ins.length || !outs.length) return null;
+      if (ins.length === 1) {
+        return outs.map((o) => ({ inId: ins[0].id, outId: o.id, qty: o.qty }));
+      }
+      if (outs.length === 1) {
+        return ins.map((iRow) => ({ inId: iRow.id, outId: outs[0].id, qty: iRow.qty }));
+      }
+      if (ins.length === outs.length) {
+        return ins.map((iRow, i) => ({ inId: iRow.id, outId: outs[i].id, qty: iRow.qty || outs[i].qty }));
+      }
+      return null;
+    };
+
+    const pairKey = (p) => `${p.inId}>${p.outId}`;
+
+    // START assign: net-delta on output bins.
+    if (mode === "assign" && prev && flow) {
+      const oldMap = new Map();
+      for (const p of parseEntryBinPairs(prev.outbin)) {
+        if (!(p.id > 0) || !(p.qty > 0)) continue;
+        oldMap.set(p.id, (oldMap.get(p.id) || 0) + p.qty);
+      }
+      const newMap = new Map();
+      const multi = Array.isArray(flow.lines) ? flow.lines.filter(Boolean) : [];
+      const lines = multi.length ? multi : [{ end_bin: flow.end_bin, qty: flow.qty }];
+      for (const line of lines) {
+        const id = binId(line.end_bin ?? line.outbin);
+        const qty = Math.max(0, Number(line.qty ?? flow.qty) || 0);
+        if (!(id > 0) || !(qty > 0)) continue;
+        newMap.set(id, (newMap.get(id) || 0) + qty);
+      }
+      for (const id of new Set([...oldMap.keys(), ...newMap.keys()])) {
+        const delta = (newMap.get(id) || 0) - (oldMap.get(id) || 0);
+        if (delta === 0) continue;
+        const bin = await loadBinById(id, { forUpdate: true, client: c });
+        if (!bin) throw httpError(404, "Bin not found.");
+        if (delta < 0) {
+          const need = Math.abs(delta);
+          const bal = liveBal(bin);
+          if (bal < need) {
+            throw httpError(
+              400,
+              `Cannot reverse entry bins: ${bin.code} has only ${bal}; need ${need}. Move stock back first.`
+            );
+          }
+          await setBinLive(c, { id, subAqty: need, actor });
+        } else {
+          const curJc = jcKey(bin.pjobcardno);
+          if (curJc && jc && curJc !== jc) {
+            throw httpError(409, `Bin already holds JC ${curJc}. Relieve or transfer first.`);
+          }
+          await setBinLive(c, {
+            id,
+            pjobcardno: jc,
+            add: delta,
+            actor,
+            ...productionStampForBin(bin, pe),
+          });
+        }
+      }
+      return true;
+    }
+
+    // MID transfer: net-delta per in→out pair when pairs unchanged; else full reverse+apply.
+    if (mode === "transfer" && prev && flow) {
+      const oldPairs = pairsFromEntry(prev);
+      const multi = Array.isArray(flow.lines) ? flow.lines.filter(Boolean) : [];
+      const newPairs = (multi.length ? multi : [{ start_bin: flow.start_bin, end_bin: flow.end_bin, qty: flow.qty }])
+        .map((line) => ({
+          inId: binId(line.start_bin ?? line.inbin),
+          outId: binId(line.end_bin ?? line.outbin),
+          qty: Math.max(0, Number(line.qty ?? flow.qty) || 0),
+        }))
+        .filter((p) => p.inId > 0 && p.outId > 0 && p.qty > 0);
+
+      const oldKeys = new Set((oldPairs || []).map(pairKey));
+      const newKeys = new Set(newPairs.map(pairKey));
+      const samePairs =
+        oldPairs &&
+        oldKeys.size === newKeys.size &&
+        [...oldKeys].every((k) => newKeys.has(k));
+
+      if (samePairs) {
+        const oldByKey = new Map(oldPairs.map((p) => [pairKey(p), p.qty]));
+        const newByKey = new Map(newPairs.map((p) => [pairKey(p), p.qty]));
+        for (const key of new Set([...oldByKey.keys(), ...newByKey.keys()])) {
+          const [inIdStr, outIdStr] = key.split(">");
+          const inId = Number(inIdStr);
+          const outId = Number(outIdStr);
+          const delta = (newByKey.get(key) || 0) - (oldByKey.get(key) || 0);
+          if (delta === 0) continue;
+          const from = await loadBinById(inId, { forUpdate: true, client: c });
+          const to = await loadBinById(outId, { forUpdate: true, client: c });
+          if (!from || !to) throw httpError(404, "Bin not found.");
+          if (delta > 0) {
+            const fromQty = liveBal(from);
+            if (fromQty < delta) {
+              throw httpError(
+                400,
+                `Input bin ${from.code || ""} has only ${fromQty}; need ${delta}.`.replace(/\s+/g, " ").trim()
+              );
+            }
+            await setBinLive(c, { id: inId, minus: delta, actor });
+            await setBinLive(c, {
+              id: outId,
+              pjobcardno: jc,
+              add: delta,
+              actor,
+              ...productionStampForBin(to, pe),
+            });
+          } else {
+            const need = Math.abs(delta);
+            const outBal = liveBal(to);
+            if (outBal < need) {
+              throw httpError(
+                400,
+                `Cannot reverse entry bins: ${to.code} has only ${outBal}; need ${need}. Move stock back first.`
+              );
+            }
+            await setBinLive(c, { id: outId, subAqty: need, actor });
+            await setBinLive(c, {
+              id: inId,
+              pjobcardno: jc,
+              add: need,
+              actor,
+              ...productionStampForBin(from, pe),
+            });
+          }
+        }
+        return true;
+      }
+    }
+
+    // END relieve: net-delta on input bins.
+    if (mode === "relieve" && prev && flow) {
+      const oldMap = new Map();
+      for (const p of parseEntryBinPairs(prev.inbin)) {
+        if (!(p.id > 0) || !(p.qty > 0)) continue;
+        oldMap.set(p.id, (oldMap.get(p.id) || 0) + p.qty);
+      }
+      const newMap = new Map();
+      const multi = Array.isArray(flow.lines) ? flow.lines.filter(Boolean) : [];
+      const lines = multi.length ? multi : [{ start_bin: flow.start_bin, qty: flow.qty }];
+      for (const line of lines) {
+        const id = binId(line.start_bin ?? line.inbin);
+        const qty = Math.max(0, Number(line.qty ?? flow.qty) || 0);
+        if (!(id > 0) || !(qty > 0)) continue;
+        newMap.set(id, (newMap.get(id) || 0) + qty);
+      }
+      for (const id of new Set([...oldMap.keys(), ...newMap.keys()])) {
+        const delta = (newMap.get(id) || 0) - (oldMap.get(id) || 0);
+        if (delta === 0) continue;
+        const bin = await loadBinById(id, { forUpdate: true, client: c });
+        if (!bin) throw httpError(404, "Bin not found.");
+        if (delta > 0) {
+          const bal = liveBal(bin);
+          if (bal < delta) {
+            throw httpError(400, `Bin ${bin.code} has only ${bal}; need ${delta}.`);
+          }
+          await setBinLive(c, { id, minus: delta, actor });
+        } else {
+          await setBinLive(c, {
+            id,
+            pjobcardno: jc,
+            add: Math.abs(delta),
+            actor,
+            ...productionStampForBin(bin, pe),
+          });
+        }
+      }
+      return true;
+    }
+
+    if (prev) await reverseProdEntryLiveBins(prev, { actor, client: c, writeLedger });
+    if (flow) await applyProdEntryLiveBins(flow, { docno, actor, client: c, writeLedger });
+    return true;
+  };
+  if (client) return run(client);
+  return withTransaction(run);
+}
+
+/**
+ * Bins for an Entry view: prefer prod_entry.inbin/outbin (id:qty);
+ * legacy fallback = old prod_bin_transaction.bindocno rows.
+ */
 export async function listEntryBinLines(docno) {
   const id = Number(docno);
   if (!(id > 0)) return [];
 
+  const [entry] = await dbQuery(
+    `SELECT inbin, outbin FROM ${T.ENTRY} WHERE docno = $1 LIMIT 1`,
+    [id]
+  );
+  const inPairs = parseEntryBinPairs(entry?.inbin);
+  const outPairs = parseEntryBinPairs(entry?.outbin);
+  if (inPairs.length || outPairs.length) {
+    const ids = [...new Set([...inPairs, ...outPairs].map((p) => p.id).filter((n) => Number(n) > 0))];
+    const codeById = new Map();
+    if (ids.length) {
+      const trays = await dbQuery(
+        `SELECT id, code FROM ${TM} WHERE id = ANY($1::int[])`,
+        [ids]
+      );
+      for (const t of trays || []) codeById.set(Number(t.id), String(t.code || "").trim());
+    }
+    const mapPair = (p, side) => {
+      const tid = Number(p.id) > 0 ? Number(p.id) : null;
+      const code = tid ? codeById.get(tid) || p.code || `#${tid}` : p.code || "—";
+      const qty = Number(p.qty) || 0;
+      return {
+        docno: id,
+        id: tid,
+        type: side,
+        qty,
+        label: code,
+        inbin: side === "in" ? tid : null,
+        outbin: side === "out" ? tid : null,
+        start_bin: side === "in" ? tid : null,
+        end_bin: side === "out" ? tid : null,
+        start_code: side === "in" ? code : null,
+        end_code: side === "out" ? code : null,
+        note: null,
+        remark: null,
+      };
+    };
+    return [...inPairs.map((p) => mapPair(p, "in")), ...outPairs.map((p) => mapPair(p, "out"))];
+  }
+
+  // Legacy: PE used to write register rows with bindocno
   const { rows } = await dbQuery(
-    `SELECT t.id, t.type, t.mode, t.start_bin, t.end_bin, t.qty, t.pjobcardno, t.data, t.remark, t.created_at,
+    `SELECT t.docno, t.type, t.inbin, t.outbin, t.qty, t.pjobcardno, t.note, t.datec,
             sb.code AS start_code, eb.code AS end_code
-     FROM ${T.BIN_MANAGE} t
-     LEFT JOIN ${TM} sb ON sb.id = t.start_bin
-     LEFT JOIN ${TM} eb ON eb.id = t.end_bin
-     WHERE t.is_deleted = false
-       AND (
-         (COALESCE(t.data->>'source', '') = 'prod_entry' AND (t.data->>'docno') = $1)
-         OR t.remark ILIKE $2
-       )
-     ORDER BY t.id ASC`,
-    [String(id), `%Production Entry #${id}%`]
+     FROM ${T.BIN_TRANSACTION} t
+     LEFT JOIN ${TM} sb ON sb.id = t.inbin
+     LEFT JOIN ${TM} eb ON eb.id = t.outbin
+     WHERE t.bindocno = $1
+     ORDER BY t.docno ASC`,
+    [id]
   );
 
   return (rows || []).map((r) => {
@@ -1233,16 +2469,21 @@ export async function listEntryBinLines(docno) {
     if (type === "transfer" && startCode && endCode) label = `${startCode} → ${endCode}`;
     else if (type === "relieve" && startCode) label = startCode;
     else if (type === "assign" && endCode) label = endCode;
+    const docnoVal = Number(r.docno);
     return {
-      id: Number(r.id),
+      docno: docnoVal,
+      id: docnoVal,
       type,
       qty,
       label,
-      start_bin: r.start_bin != null ? Number(r.start_bin) : null,
-      end_bin: r.end_bin != null ? Number(r.end_bin) : null,
+      inbin: r.inbin != null ? Number(r.inbin) : null,
+      outbin: r.outbin != null ? Number(r.outbin) : null,
+      start_bin: r.inbin != null ? Number(r.inbin) : null,
+      end_bin: r.outbin != null ? Number(r.outbin) : null,
       start_code: startCode,
       end_code: endCode,
-      remark: r.remark || null,
+      note: r.note || null,
+      remark: r.note || null,
     };
   });
 }

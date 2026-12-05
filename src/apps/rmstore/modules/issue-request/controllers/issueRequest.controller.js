@@ -1,7 +1,7 @@
 import { findIssueRequests, findIssueRequestJobCardRows, findIssueRequest, findIssueRequestCoils, findIssueRequestJobCards, findIssuedQtyByJobCards, findMachineJobCardLockConflicts, findMachineShopFloorJobCardConflicts, findMachineShopFloorDifferentWireConflicts, shopFloorJobCardConflictMessage, shopFloorDifferentWireConflictMessage, insertIssueRequest, updateIssueRequest, softDeleteIssueRequest, lockIssueRequestForStoreOut as applyIssueRequestStoreOutLock, unlockIssueRequestForStoreOut as applyIssueRequestStoreOutUnlock } from "../models/issueRequest.model.js";
 import { ISSUE_REQUEST_MACHINE_JOB_CARD_LOCK } from "../../../lib/config/app.config.js";
 import { replaceIssueRequestJobCards } from "../models/issueRequestJobCard.model.js";
-import { findProduction, findProductions } from "../../production/models/productionMaster.model.js";
+import { findProductions } from "../../production/models/productionMaster.model.js";
 import { normalizeRmItemCodeKey, normalizeRmItems, productionAllowedRmCodes, rmFieldList } from "../../production/utils/productionRmHelpers.js";
 import { loadMappedItems, mergeProductionSnapshot } from "../../production/utils/erpItems.js";
 import { hasIssueRmMappedPermission, isSuperAdminUser } from "../../../lib/utils/rmstoreSpecialPermissions.js";
@@ -96,7 +96,6 @@ function mapProductionFields(prod) {
   const rmDcodes = rmFieldList(prod, "rm_item_dcode");
   const rmDescs = rmFieldList(prod, "rm_item_desc");
   return {
-    production_id: prod?.production_id ?? null,
     item_dcode: prod?.item_dcode ?? null,
     item_code: prod?.item_code ?? null,
     item_desc: prod?.item_desc ?? prod?.itemdesc ?? null,
@@ -182,26 +181,6 @@ async function assertRmSelectionAllowed(user, prodFields, selectedRm) {
       { status: 403 }
     );
   }
-}
-
-function rmFieldsFromCoils(resolved, prodFields) {
-  const coil = resolved?.[0];
-  if (!coil) {
-    return {
-      rm_item_dcode: prodFields.rm_item_dcode,
-      rm_item_code: prodFields.rm_item_code,
-      rm_item_desc: prodFields.rm_item_desc,
-    };
-  }
-  const code = String(coil.item_code || "").trim();
-  const matched = (prodFields.rm_items || []).find(
-    (r) => String(r.rm_item_code || "").trim().toUpperCase() === code.toUpperCase()
-  );
-  return {
-    rm_item_dcode: matched?.rm_item_dcode ?? coil.item_dcode ?? prodFields.rm_item_dcode,
-    rm_item_code: code || prodFields.rm_item_code,
-    rm_item_desc: matched?.rm_item_desc ?? prodFields.rm_item_desc,
-  };
 }
 
 function normalizeShift(value) {
@@ -487,7 +466,6 @@ async function buildJobCardsPayload(rawCards, { excludeIssueUid = null, user = n
       rm_weight,
       dispatch_qty,
       issue_qty,
-      production_id: prodFields.production_id,
       rm_item_dcode: rmFields.rm_item_dcode,
       rm_item_code: rmFields.rm_item_code,
       rm_item_desc: rmFields.rm_item_desc,
@@ -758,7 +736,6 @@ export const getAvailableCoils = async (req, res) => {
 /**
  * Create Issue Request.
  * body: { shift, job_cards: [{ pjobcardno, itemdcode, planqty, issue_qty, coils: [...] }], remarks, approved }
- * Legacy: { production_id, requested_qty, coils } still accepted as single-row.
  */
 export const createIssueRequest = async (req, res) => {
   try {
@@ -769,67 +746,13 @@ export const createIssueRequest = async (req, res) => {
 
     let built;
     const skipRmQtyCap = wantSkipRmQtyCap(req);
-    if (Array.isArray(req.body?.job_cards) && req.body.job_cards.length) {
-      try {
-        built = await buildJobCardsPayload(req.body.job_cards, { user: req.user, skipRmQtyCap });
-      } catch (e) {
-        return res.status(e.status || 400).json({ success: false, message: e.message });
-      }
-    } else {
-      // Legacy single production_id path
-      const production_id = parsePositiveIntId(req.body?.production_id);
-      const requested_qty = Number(req.body?.requested_qty);
-      const coilInputs = Array.isArray(req.body?.coils) ? req.body.coils : [];
-      if (!production_id) {
-        return res.status(400).json({ success: false, message: "Add at least one job card." });
-      }
-      if (!Number.isFinite(requested_qty) || requested_qty <= 0) {
-        return res.status(400).json({ success: false, message: "Requested quantity must be greater than 0." });
-      }
-      if (!coilInputs.length) {
-        return res.status(400).json({ success: false, message: "At least one coil is required." });
-      }
-      const prod = await findProduction({ production_id });
-      if (!prod?.approved) {
-        return res.status(400).json({ success: false, message: "Production mapping not found or not approved." });
-      }
-      const prodFields = mapProductionFields(prod);
-      const allowedRmItemCodes = productionAllowedRmCodes(prod);
-      let resolved;
-      try {
-        resolved = await resolveCoils(coilInputs, {
-          allowedRmItemCodes: allowedRmItemCodes.length ? allowedRmItemCodes : null,
-          allowedRmItemDcode: prodFields.rm_item_dcode,
-        });
-      } catch (e) {
-        return res.status(e.status || 400).json({ success: false, message: e.message });
-      }
-      const rmFields = rmFieldsFromCoils(resolved, prodFields);
-      built = {
-        jobCards: [
-          {
-            pjobcardno: req.body?.pjobcardno || `PROD-${production_id}`,
-            item_code: prodFields.item_code,
-            itemdcode: prodFields.item_dcode,
-            itemdesc: prodFields.item_desc,
-            planqty: requested_qty,
-            issue_qty: requested_qty,
-            production_id: prodFields.production_id,
-            rm_item_dcode: rmFields.rm_item_dcode,
-            rm_item_code: rmFields.rm_item_code,
-            rm_item_desc: rmFields.rm_item_desc,
-            coils: resolved.map((c) => ({
-              coil_no_uid: c.coil_no_uid,
-              qty: c.qty,
-            })),
-          },
-        ],
-        flatCoils: resolved.map((c) => ({
-          coil_no_uid: c.coil_no_uid,
-          qty: c.qty,
-        })),
-        requestedQty: requested_qty,
-      };
+    if (!Array.isArray(req.body?.job_cards) || !req.body.job_cards.length) {
+      return res.status(400).json({ success: false, message: "Add at least one job card." });
+    }
+    try {
+      built = await buildJobCardsPayload(req.body.job_cards, { user: req.user, skipRmQtyCap });
+    } catch (e) {
+      return res.status(e.status || 400).json({ success: false, message: e.message });
     }
 
     const coilUids = (built.flatCoils || []).map((c) => c.coil_no_uid);

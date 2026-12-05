@@ -1,7 +1,8 @@
-/** Local JC numbers + mjcnew helpers. Live ERP sync commented — local only. */
+/** Local JC numbers + mjcnew helpers. ERP write gated by NODE_ENV (see erpSync). */
+import config from "../../../../config/app/config.js";
 import dbQuery from "../../../../config/db/db.js";
 import { PRODUCTION_TABLES as T } from "../../../../config/db/dbTables.js";
-// LIVE: uncomment when ERP ready
+// LIVE HIT — step 1/2: uncomment this import when going live (with erpSync LIVE block below).
 // import { syncToErp } from "../../../core/lib/services/erpSync.js";
 import { fetchFromIMS, parseIndianFinancialYearBounds } from "../../../ims/lib/services/ims.service.js";
 import { formatPJobCardNo } from "./jobCard.config.js";
@@ -72,19 +73,34 @@ export const mjcnewFilter = {
 };
 
 /**
- * Live mjcnew sync — OFF.
- * Future: uncomment syncToErp import + body below; also uncomment create/update/delete
- * ERP blocks in jobCard.controller.js (teeno saath).
+ * Maintain JC → ERP mjcnew (add / update / delete).
+ *
+ * NODE_ENV=development — local DB only; no ERP HTTP.
+ * NODE_ENV=production  — NOW: console API + payload only (safe).
+ *
+ * LIVE HIT (when ready) — do both:
+ *   1) Uncomment `import { syncToErp } ...` at top of this file
+ *   2) In production branch below: comment the DRY-RUN block, uncomment the LIVE block
  */
 async function erpSync(filter) {
   if (!filter) return false;
-  // LIVE:
-  // const { type, ...data } = filter;
-  // console.log(`[mjcnew ERP ${type}]`, { requestedData: ERP_REQUESTED_DATA, filter });
-  // const ok = await syncToErp(type, data, ERP_REQUESTED_DATA);
-  // console.log(`[mjcnew ERP ${type}] erpSynced=`, ok);
-  // return ok;
-  return false;
+  const { type, ...data } = filter;
+  const payload = { requestedData: ERP_REQUESTED_DATA, type, data };
+
+  if (config.node_env === "production") {
+    // --- DRY-RUN (current) — console only, NOT hitting live. Comment this when LIVE. ---
+    console.log(`[mjcnew ERP ${type}] DRY-RUN (production) — not hitting live`, payload);
+    return true;
+
+    // --- LIVE HIT — uncomment with syncToErp import; comment DRY-RUN block above. ---
+    // console.log(`[mjcnew ERP ${type}]`, payload);
+    // const ok = await syncToErp(type, data, ERP_REQUESTED_DATA);
+    // console.log(`[mjcnew ERP ${type}] erpSynced=`, ok);
+    // return ok;
+  }
+
+  // Development: DB save only — no ERP call.
+  return true;
 }
 
 export async function syncJobCardErpAdd(card, { acc_code } = {}) {

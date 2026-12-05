@@ -43,12 +43,14 @@ async function mapGateToIrRow(gate, accName = null, docRows = null) {
   return out;
 }
 
+/** Add / Edit / Approve are separate — Add alone cannot edit. */
 const canMode = (req, mode) => {
   if (String(req.user?.type || "").toLowerCase() === "super_admin") return true;
   const p = req.permission || {};
   if (mode === "approve") return Boolean(p.can_authorize);
-  if (mode === "add" || mode === "edit") return Boolean(p.can_add || p.can_edit || p.can_authorize);
-  return Boolean(p[MODE_PERM[mode]]);
+  if (mode === "add") return Boolean(p.can_add);
+  if (mode === "edit") return Boolean(p.can_edit);
+  return false;
 };
 
 function parseTruthyFlag(v) {
@@ -142,6 +144,9 @@ export async function updateInvoiceReceiving(req, res) {
     }
 
     const wantApproved = parseTruthyFlag(req.body?.approved);
+    if (wantApproved && !canMode(req, "approve")) {
+      return res.status(403).json({ success: false, message: "No permission to approve." });
+    }
     const touchUpload = newFiles.length > 0 || mode === "add";
     const existingGate = await findGateByBillNo(prnbillno);
     const previousMeta = parseReceivingMeta(existingGate?.receiving_meta);

@@ -14,6 +14,7 @@
 import dbQuery from "../../../../../config/db/db.js";
 import { IMS_TABLES as T } from "../../../../../config/db/dbTables.js";
 import { getShortageQtyPercentage } from "../../../../core/configuration/models/appConfig.model.js";
+import { shortageApprovedQtySql } from "../../../modules/shortage/shortageStatus.js";
 import { fetchFromIMS, fetchImsDataRaw } from "../../services/ims.service.js";
 import { toCalendarDateKey } from "../packing-entry/parse/packRowParse.js";
 import { getItemSellableQty, resolveStickerRequestedQty } from "./itemSellableStock.js";
@@ -207,7 +208,7 @@ export async function getApprovedShortageQty(itemdcode, yearMonth = currentYearM
        COALESCE(SUM(CASE WHEN type = 'Deviation' THEN COALESCE(qty, 0) ELSE 0 END), 0)::float AS deviation_qty
      FROM ${T.SHORTAGE}
      WHERE is_deleted = false
-       AND approved = true
+       AND ${shortageApprovedQtySql()}
        AND itemdcode = $1
        AND to_char(month, 'YYYY-MM') = $2`,
     [code, ym]
@@ -470,7 +471,7 @@ async function loadApprovedShortageTotals(codes, months) {
             COALESCE(SUM(COALESCE(qty, 0)), 0)::float AS shortage_qty
      FROM ${T.SHORTAGE}
      WHERE is_deleted = false
-       AND approved = true
+       AND ${shortageApprovedQtySql()}
        AND itemdcode = ANY($1::int[])
        AND to_char(month, 'YYYY-MM') = ANY($2::text[])
      GROUP BY 1, 2`,

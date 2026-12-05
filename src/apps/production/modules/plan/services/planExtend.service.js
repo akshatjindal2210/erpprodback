@@ -110,8 +110,8 @@ export async function requestExtend(body = {}, ctx) {
     throw err;
   }
 
-  if (!ctx.perm.can_add && !ctx.perm.can_edit) {
-    const err = new Error("Add or edit permission required.");
+  if (!ctx.perm.can_edit && !ctx.isSuperAdmin) {
+    const err = new Error("Edit permission required to extend.");
     err.statusCode = 403;
     throw err;
   }
@@ -178,6 +178,15 @@ export async function requestExtend(body = {}, ctx) {
   const data = await loadRequest(inserted?.docno);
   const showH = data?.extend_hours != null ? Math.round(Number(data.extend_hours) * 10) / 10 : addH;
 
+  if (body.approve === true || body.auto_approve === true) {
+    if (!ctx.perm.can_authorize && !ctx.isSuperAdmin) {
+      const err = new Error("Authorize permission required to approve on save.");
+      err.statusCode = 403;
+      throw err;
+    }
+    return approveExtend({ id: inserted?.docno }, ctx);
+  }
+
   return {
     message: "Extend +" + showH + "h sent for approval.",
     data,
@@ -195,8 +204,8 @@ export async function requestHold(body = {}, ctx) {
     throw err;
   }
 
-  if (!ctx.perm.can_add && !ctx.perm.can_edit) {
-    const err = new Error("Add or edit permission required.");
+  if (!ctx.perm.can_edit && !ctx.isSuperAdmin) {
+    const err = new Error("Edit permission required to hold.");
     err.statusCode = 403;
     throw err;
   }
@@ -250,6 +259,15 @@ export async function requestHold(body = {}, ctx) {
     approved: null,
     note,
   });
+
+  if (body.approve === true || body.auto_approve === true) {
+    if (!ctx.perm.can_authorize && !ctx.isSuperAdmin) {
+      const err = new Error("Authorize permission required to approve on save.");
+      err.statusCode = 403;
+      throw err;
+    }
+    return approveExtend({ id: inserted?.docno }, ctx);
+  }
 
   return {
     message: "Hold sent for approval.",
@@ -417,6 +435,71 @@ export async function approveExtend(body = {}, ctx) {
 
   if (req.kind === "hold") return approveHoldInner(req, body, ctx);
   return approveExtendInner(req, body, ctx);
+}
+
+/** Edit pending Hold / Extend request (hours and/or remark) before approve. */
+export async function updatePendingRequest(body = {}, ctx) {
+  const reqId = Number(body.id ?? body.extend_id);
+  if (!Number.isFinite(reqId) || reqId <= 0) {
+    const err = new Error("id is required.");
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!ctx.perm.can_edit && !ctx.isSuperAdmin) {
+    const err = new Error("Edit permission required.");
+    err.statusCode = 403;
+    throw err;
+  }
+
+  const req = await loadRequest(reqId);
+  if (!req) {
+    const err = new Error("Request not found.");
+    err.statusCode = 404;
+    throw err;
+  }
+  if (req.status !== "pending") {
+    const err = new Error("Only pending Hold / Extend requests can be edited.");
+    err.statusCode = 409;
+    throw err;
+  }
+
+  const remarkRaw = body.remark ?? body.note;
+  const hasRemark = remarkRaw != null;
+  const remark = hasRemark ? String(remarkRaw).trim() : null;
+  const patch = { usere: ctx.user };
+
+  if (req.kind === "extend") {
+    const hoursRaw = body.extend_hours ?? body.hours;
+    if (hoursRaw != null && hoursRaw !== "") {
+      const h = Number(hoursRaw);
+      if (!Number.isFinite(h) || h <= 0) {
+        const err = new Error("extend_hours must be greater than 0.");
+        err.statusCode = 400;
+        throw err;
+      }
+      const addMin = Math.max(1, Math.round(h * 60 * 100) / 100);
+      const addH = Math.round((addMin / 60) * 100) / 100;
+      patch.min = addMin;
+      if (hasRemark) {
+        patch.note = remark || ("Extend +" + addH + "h submitted");
+      } else {
+        patch.note = "Extend +" + addH + "h submitted";
+      }
+    } else if (hasRemark) {
+      patch.note = remark;
+    }
+  } else if (hasRemark) {
+    patch.note = remark;
+  }
+
+  if (patch.min == null && patch.note === undefined) {
+    const err = new Error("Nothing to update.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  await patchPlanLog(req.id, patch);
+  return { message: "Request updated.", data: await loadRequest(req.id) };
 }
 
 /** Reject pending Hold or Extend — board unchanged. */

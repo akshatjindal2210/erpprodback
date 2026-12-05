@@ -5,7 +5,6 @@ import { fgProcess } from "../../item-process/controllers/itemProcess.controller
 import { getFgItemsViews, getRmItemsViews } from "../../../../rmstore/modules/production/controllers/productionErpHelpers.controller.js";
 import { helperAccess } from "../../../../rmstore/lib/config/views/helperViews.js";
 
-/** FG Process Master — eng_item_process type 2 (fg), on its prime item's prime. No Item RM (rmstore) link. */
 const router = Router();
 const M = "eng_finish_process_master";
 

@@ -225,6 +225,50 @@ export function canStart(stage, prevStage = null) {
 }
 
 /**
+ * Full JC invariant: no Complete stage may sit above an incomplete earlier stage.
+ * Blocks both early Complete and demoting Stage 1 while Stage 2+ stays Complete.
+ * @param {{ stage_no?: number, status?: string }[]} rows
+ * @returns {{ ok: boolean, reason: string|null }}
+ */
+export function assertStageCompleteOrder(rows = []) {
+  const list = Array.isArray(rows) ? rows : [];
+  const byStage = new Map();
+  for (const r of list) {
+    const n = Number(r?.stage_no);
+    if (!Number.isFinite(n) || n <= 0) continue;
+    if (!byStage.has(n)) byStage.set(n, []);
+    byStage.get(n).push(r);
+  }
+  const stages = [...byStage.keys()].sort((a, b) => a - b);
+  for (const stageNo of stages) {
+    if (stageNo <= 1) continue;
+    const lines = byStage.get(stageNo) || [];
+    const anyComplete = lines.some((r) => normStatus(r?.status) === STAGE_STATUS.COMPLETED);
+    if (!anyComplete) continue;
+    for (const prevNo of stages.filter((n) => n < stageNo)) {
+      const prevLines = byStage.get(prevNo) || [];
+      if (!prevLines.length) {
+        return {
+          ok: false,
+          reason: `Stage ${prevNo} must be Complete before Stage ${stageNo} can be Complete`,
+        };
+      }
+      const allDone = prevLines.every((r) => normStatus(r?.status) === STAGE_STATUS.COMPLETED);
+      if (!allDone) {
+        const held = prevLines.some((r) => normStatus(r?.status) === STAGE_STATUS.HOLD);
+        return {
+          ok: false,
+          reason: held
+            ? `Stage ${prevNo} is on Hold — Complete it before Stage ${stageNo} can stay Complete`
+            : `Stage ${prevNo} must be Complete before Stage ${stageNo} can be Complete`,
+        };
+      }
+    }
+  }
+  return { ok: true, reason: null };
+}
+
+/**
  * Complete gate (Rule 4A) — stricter than Start.
  * Stage N Complete only when every previous-stage line is Complete.
  * Hold / Running on previous → block (message calls out Hold when present).

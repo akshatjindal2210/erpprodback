@@ -3,9 +3,8 @@ import { patchTableSchema, patchCol } from "../../../../../../config/db/ensureDb
 import { IMS_TABLES as T } from "../../../../../../config/db/dbTables.js";
 
 /**
- * Shortage types are validated in shortage.config.js (SHORTAGE_TYPES), not via DB CHECK —
- * so new types can be added without a migration.
- * Maintain JC columns (is_accepted, accepted_remark, docno): migrations/v5.2.0/shortageMaintainJcColumns.js
+ * status: 0 Pending · 1 Approved · 2 Rejected · 3 Cancelled · 4 Accepted
+ * remarks: JSONB [{ remark, status, by, at }, ...] — append only, UI shows latest
  */
 export async function createShortageTable() {
   await dbQuery(`
@@ -17,12 +16,11 @@ export async function createShortageTable() {
       type            VARCHAR(32) NOT NULL,
       qty             INTEGER NOT NULL CHECK (qty > 0),
       month           DATE NOT NULL DEFAULT CURRENT_DATE,
-      remarks         TEXT,
+      remarks         JSONB DEFAULT '[]'::jsonb,
+      status          SMALLINT NOT NULL DEFAULT 0,
       approved        BOOLEAN DEFAULT false,
       approved_by     TEXT,
       approved_at     TIMESTAMP,
-      is_accepted     BOOLEAN,
-      accepted_remark TEXT,
       docno           INTEGER,
       is_deleted      BOOLEAN DEFAULT false,
       deleted_by      TEXT,
@@ -38,17 +36,15 @@ export async function createShortageTable() {
     CREATE INDEX IF NOT EXISTS idx_shortage_approved ON ${T.SHORTAGE}(approved) WHERE is_deleted = false;
   `);
 
-  await dbQuery(`ALTER TABLE ${T.SHORTAGE} DROP CONSTRAINT IF EXISTS ims_shortage_type_check`);
-
+  // status / docno may be missing on older DBs — patch columns first, then their indexes
   await patchTableSchema(dbQuery, T.SHORTAGE, {
     columns: [
       patchCol("grpname", "VARCHAR(120)"),
-      patchCol("is_accepted", "BOOLEAN"),
-      patchCol("accepted_remark", "TEXT"),
       patchCol("docno", "INTEGER"),
+      patchCol("status", "SMALLINT NOT NULL DEFAULT 0"),
     ],
     indexes: [
-      `CREATE INDEX IF NOT EXISTS idx_shortage_is_accepted ON ${T.SHORTAGE}(is_accepted) WHERE is_deleted = false`,
+      `CREATE INDEX IF NOT EXISTS idx_shortage_status ON ${T.SHORTAGE}(status) WHERE is_deleted = false`,
       `CREATE INDEX IF NOT EXISTS idx_shortage_docno ON ${T.SHORTAGE}(docno) WHERE is_deleted = false AND docno IS NOT NULL`,
     ],
   });

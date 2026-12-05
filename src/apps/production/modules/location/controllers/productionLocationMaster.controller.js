@@ -15,6 +15,7 @@ import { resolveViewsFields } from "../../../lib/config/views/helperViews.js";
 import { extractListParams, sanitizeFilters } from "../../../../core/lib/utils/query/queryHelper.js";
 import { sanitizeSearch } from "../../../../core/lib/utils/helper/helper.js";
 import { applyApprovalUpdateFields, applyApprovalWorkflow, auditUserName, equalIntLists, normalizeApprovedInput, prepareUpdateByRules } from "../../../../core/lib/utils/auth/approval.js";
+import { assertSplitEditAuthorize } from "../../../../core/lib/utils/auth/permissionDays.js";
 import { parsePositiveIntId } from "../../../../core/lib/utils/query/parseId.js";
 import { getImsMapsSafe, canonicalCode } from "../../../../ims/lib/utils/erp-api/lookup/imsLookup.js";
 const CFG = getCrudModuleConfig("production_location_master");
@@ -306,6 +307,11 @@ export const createLocation = async (req, res) => {
       });
     }
 
+    if (normalizedApproved === true) {
+      const denied = assertSplitEditAuthorize(req, { approving: true });
+      if (denied) return res.status(denied.status).json({ success: false, message: denied.message });
+    }
+
     const row = await insertLocation({
       proccode: null,
       rack_no: normalizedRackNo,
@@ -373,7 +379,7 @@ export const updateLocation = async (req, res) => {
     const existing = await findLocation({ location_id: id });
     if (!existing) return res.status(404).json({ success: false, message: "Production location not found." });
 
-    if (req.user.type !== "super_admin" && req.permission && req.permission.can_edit_days > 0) {
+    if (req.user.type !== "super_admin" && req.permission?.can_edit && req.permission.can_edit_days > 0) {
       const createdAt = new Date(existing.created_at);
       const now = new Date();
       const diffTime = Math.abs(now - createdAt);
@@ -458,6 +464,12 @@ export const updateLocation = async (req, res) => {
     }
 
     const effectiveBusinessChanges = hasBusinessChanges || tagOrSlotTouched;
+
+    const denied = assertSplitEditAuthorize(req, {
+      business: effectiveBusinessChanges,
+      approving: normalizedApproved === true,
+    });
+    if (denied) return res.status(denied.status).json({ success: false, message: denied.message });
 
     applyApprovalUpdateFields({
       req,

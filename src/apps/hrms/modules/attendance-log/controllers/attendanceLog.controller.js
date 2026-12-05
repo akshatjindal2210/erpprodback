@@ -145,16 +145,13 @@ function matchesMasterEmployeeCode(code, masterCodes) {
 const EVENT_TS_SQL = istTs("event_timestamp");
 const CREATED_AT_SQL = istTs("created_at");
 
-const INSERT_LOG_SQL = `
-  INSERT INTO ${T.ATTENDANCE_LOG} (
-    employee_code, name, sub_event_type, event_name, card_reader_no,
-    auth_method, status, event_timestamp
-  ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::timestamptz)
-  RETURNING id, employee_code, name, sub_event_type, event_name, card_reader_no,
+const INSERT_LOG_RETURNING_SQL = `id, employee_code, name, sub_event_type, event_name, card_reader_no,
     auth_method, status,
     ${EVENT_TS_SQL} AS event_timestamp,
-    ${CREATED_AT_SQL} AS created_at
-`;
+    ${CREATED_AT_SQL} AS created_at`;
+
+const LOG_DEDUP_CHUNK = 500;
+const LOG_INSERT_CHUNK = 100;
 
 function formatLogRow(row) {
   const ts = row.event_timestamp || null;
@@ -166,44 +163,105 @@ function formatLogRow(row) {
   };
 }
 
-async function insertLogRecord(record) {
-  if (String(record?.source || "").toLowerCase() === "manual") return null;
+function coalesceSubEventType(subEventType) {
+  if (subEventType == null || subEventType === "") return 0;
+  const n = Number(subEventType);
+  return Number.isFinite(n) ? n : 0;
+}
 
-  // Includes soft-deleted rows — sync must not re-insert device events user removed.
-  const exists = await dbQuery(
-    `SELECT id FROM ${T.ATTENDANCE_LOG}
-     WHERE employee_code = $1
-       AND event_timestamp = $2::timestamptz
-       AND COALESCE(sub_event_type, 0) = COALESCE($3, 0)
-     LIMIT 1`,
-    [record.employee_code, record.event_timestamp, record.sub_event_type]
-  );
-  if (exists.length) return null;
+/** In-batch only (device strings). DB exists-check uses SQL equality, not this key. */
+function punchBatchKey(record) {
+  return `${String(record.employee_code ?? "").trim()}|${String(record.event_timestamp ?? "").trim()}|${coalesceSubEventType(record.sub_event_type)}`;
+}
 
-  const rows = await dbQuery(INSERT_LOG_SQL, [
-    record.employee_code,
-    record.name,
-    record.sub_event_type,
-    record.event_name,
-    record.card_reader_no,
-    record.auth_method,
-    record.status,
-    record.event_timestamp,
-  ]);
-  return rows[0] || null;
+/**
+ * Drop punches already in DB (includes soft-deleted — must not come back on sync).
+ * Uses WITH ORDINALITY so we never compare JS Date vs device timestamp strings.
+ */
+async function filterNewPunchRecords(records) {
+  if (!records.length) return [];
+  const alreadyInDb = new Array(records.length).fill(false);
+
+  for (let offset = 0; offset < records.length; offset += LOG_DEDUP_CHUNK) {
+    const chunk = records.slice(offset, offset + LOG_DEDUP_CHUNK);
+    const rows = await dbQuery(
+      `SELECT v.ord
+       FROM unnest($1::text[], $2::timestamptz[], $3::int[])
+         WITH ORDINALITY AS v(employee_code, event_timestamp, sub_event_type, ord)
+       INNER JOIN ${T.ATTENDANCE_LOG} al
+         ON al.employee_code = v.employee_code
+        AND al.event_timestamp = v.event_timestamp
+        AND COALESCE(al.sub_event_type, 0) = v.sub_event_type`,
+      [
+        chunk.map((r) => String(r.employee_code ?? "")),
+        chunk.map((r) => r.event_timestamp),
+        chunk.map((r) => coalesceSubEventType(r.sub_event_type)),
+      ]
+    );
+    for (const row of rows) {
+      const idx = offset + Number(row.ord) - 1;
+      if (idx >= offset && idx < offset + chunk.length) alreadyInDb[idx] = true;
+    }
+  }
+
+  return records.filter((_, i) => !alreadyInDb[i]);
+}
+
+async function insertLogRecordsBatch(records) {
+  const saved = [];
+  if (!records.length) return saved;
+
+  for (let i = 0; i < records.length; i += LOG_INSERT_CHUNK) {
+    const chunk = records.slice(i, i + LOG_INSERT_CHUNK);
+    const values = [];
+    const params = [];
+    let p = 1;
+    for (const record of chunk) {
+      values.push(`($${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}::timestamptz)`);
+      params.push(
+        record.employee_code,
+        record.name,
+        record.sub_event_type,
+        record.event_name,
+        record.card_reader_no,
+        record.auth_method,
+        record.status,
+        record.event_timestamp
+      );
+    }
+    const rows = await dbQuery(
+      `INSERT INTO ${T.ATTENDANCE_LOG} (
+         employee_code, name, sub_event_type, event_name, card_reader_no,
+         auth_method, status, event_timestamp
+       ) VALUES ${values.join(", ")}
+       RETURNING ${INSERT_LOG_RETURNING_SQL}`,
+      params
+    );
+    saved.push(...rows);
+  }
+  return saved;
 }
 
 async function saveEventsFromBody(body) {
   const masterCodes = await getMasterEmployeeCodes();
-  const saved = [];
+  const candidates = [];
+  const seenInBatch = new Set();
+
   for (const event of extractDeviceEvents(body)) {
     const record = deviceEventToRecord(event);
     if (!record) continue;
+    if (String(record.source || "").toLowerCase() === "manual") continue;
     if (!matchesMasterEmployeeCode(record.employee_code, masterCodes)) continue;
-    const row = await insertLogRecord(record);
-    if (row) saved.push(row);
+    if (!record.event_timestamp) continue;
+
+    const key = punchBatchKey(record);
+    if (seenInBatch.has(key)) continue;
+    seenInBatch.add(key);
+    candidates.push(record);
   }
-  return saved;
+
+  if (!candidates.length) return [];
+  return insertLogRecordsBatch(await filterNewPunchRecords(candidates));
 }
 
 export async function ingestHikvisionEvents(req, res) {

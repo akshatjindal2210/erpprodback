@@ -20,7 +20,7 @@
  */
 import { findPrimeProcess } from "./models/jobCard.model.js";
 import { MULTI_JC_SPLIT_TIME, SHIFT_HOURS } from "./jobCard.config.js";
-import { buildAvailableCoilsForIssue } from "../../../rmstore/modules/issue-request/utils/stock/issueRequestCoilReserve.js";
+import { storeQtyByRmItemDcodes } from "../../../rmstore/modules/issue-request/utils/stock/issueRequestCoilReserve.js";
 
 export { SHIFT_HOURS };
 
@@ -373,19 +373,24 @@ async function withRmAvailable(estimate, process_plan = []) {
       .map(Number)
       .filter((n) => Number.isFinite(n) && n > 0);
   const all = [...new Set(plan.flatMap(idsOf))];
-  const byDcode = {};
-  await Promise.all(
-    all.map(async (dcode) => {
-      const r = await buildAvailableCoilsForIssue({ rm_item_dcode: dcode });
-      byDcode[dcode] = +(Number(r?.store_qty) || 0).toFixed(3);
-    })
-  );
+  let byDcode = {};
+  try {
+    byDcode = all.length ? await storeQtyByRmItemDcodes(all) : {};
+  } catch {
+    byDcode = {};
+  }
   const byStage = {};
   for (const s of plan) {
     const ids = idsOf(s);
-    byStage[Number(s.stage_no)] = ids.length
-      ? +ids.reduce((sum, id) => sum + (Number(byDcode[id]) || 0), 0).toFixed(3)
-      : null;
+    if (!ids.length) {
+      byStage[Number(s.stage_no)] = null;
+      continue;
+    }
+    if (ids.some((id) => byDcode[id] == null)) {
+      byStage[Number(s.stage_no)] = null;
+      continue;
+    }
+    byStage[Number(s.stage_no)] = +ids.reduce((sum, id) => sum + (Number(byDcode[id]) || 0), 0).toFixed(3);
   }
   const stages = Array.isArray(estimate?.stages) ? estimate.stages : [];
   return {

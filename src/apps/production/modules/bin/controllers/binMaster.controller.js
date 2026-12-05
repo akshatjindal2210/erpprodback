@@ -5,6 +5,7 @@ import { resolveViewsFields } from "../../../lib/config/views/helperViews.js";
 import { sanitizeSearch } from "../../../../core/lib/utils/helper/helper.js";
 import { parsePositiveIntId } from "../../../../core/lib/utils/query/parseId.js";
 import { auditUserName, normalizeApprovedInput } from "../../../../core/lib/utils/auth/approval.js";
+import { assertSplitEditAuthorize } from "../../../../core/lib/utils/auth/permissionDays.js";
 import {
   createTrayBatch,
   previewTrayBatchCodes,
@@ -404,8 +405,14 @@ export const updateBin = async (req, res) => {
   try {
     const batch_id = String(req.body?.batch_id || "").trim();
     const id = parsePositiveIntId(req.body?.id);
+    const deny = (opts) => {
+      const blocked = assertSplitEditAuthorize(req, opts);
+      return blocked ? res.status(blocked.status).json({ success: false, message: blocked.message }) : null;
+    };
 
     if (Array.isArray(req.body?.weights) && req.body.weights.length) {
+      const blocked = deny({ business: true });
+      if (blocked) return blocked;
       const result = await updateBinWeightsBulk(req.body.weights, auditUserName(req));
       await log(req, "update", result.ids.join(","), { weights: true, updated_count: result.updated });
       return res.json({
@@ -416,6 +423,8 @@ export const updateBin = async (req, res) => {
     }
 
     if (id && req.body?.weight !== undefined) {
+      const blocked = deny({ business: true });
+      if (blocked) return blocked;
       const updated = await updateBinWeight(id, req.body.weight, auditUserName(req));
       if (!updated) return res.status(404).json({ success: false, message: "Not found" });
       await log(req, "update", id, { weight: updated.weight, code: updated.code });
@@ -426,6 +435,8 @@ export const updateBin = async (req, res) => {
     const hasStatus = req.body?.status !== undefined && req.body?.status !== null && String(req.body.status).trim() !== "";
 
     if (hasStatus) {
+      const blocked = deny({ business: true });
+      if (blocked) return blocked;
       const nextStatus = normalizeBinStatus(req.body.status);
       if (!isValidBinStatus(nextStatus)) {
         return res.status(400).json({ success: false, message: "Invalid bin status" });
@@ -514,6 +525,12 @@ export const updateBin = async (req, res) => {
         }
       }
 
+      const blocked = deny({
+        business: hasQuantity || hasMaterial || hasRemark,
+        approving: normalizedApproved === true,
+      });
+      if (blocked) return blocked;
+
       const result = await updateBinBatch({
         batch_id,
         b_type: hasMaterial ? nextMaterial : undefined,
@@ -546,6 +563,9 @@ export const updateBin = async (req, res) => {
     }
 
     if (!id) return res.status(400).json({ success: false, message: "Select a bin or batch." });
+
+    const blocked = deny({ approving: normalizedApproved === true });
+    if (blocked) return blocked;
 
     const existing = await findBin({ id }, { typeScope: "bin" });
     if (!existing) return res.status(404).json({ success: false, message: "Not found" });

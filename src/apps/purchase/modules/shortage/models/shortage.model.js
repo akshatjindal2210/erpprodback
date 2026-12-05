@@ -1,19 +1,20 @@
 import dbQuery from "../../../../../config/db/db.js";
 import { IMS_TABLES as T } from "../../../../../config/db/dbTables.js";
+import { SHORTAGE_STATUS, appendRemark, remarksForDb } from "../../../../ims/modules/shortage/shortageStatus.js";
 
 /**
  * Purchase Shortage — DB layer. Uses the existing ims_shortage table (no new tables).
  */
 
-const ALLOWED_FILTER_FIELDS = [ "id", "itemdcode", "type", "types", "approved", "month", "grpname", "from_date", "to_date" ];
+const ALLOWED_FILTER_FIELDS = [ "id", "itemdcode", "type", "types", "approved", "status", "month", "grpname", "from_date", "to_date" ];
 
-const ALLOWED_SORT_FIELDS = [ "id", "itemdcode", "itemcode", "grpname", "type", "qty", "month", "approved", "created_at", "updated_at" ];
+const ALLOWED_SORT_FIELDS = [ "id", "itemdcode", "itemcode", "grpname", "type", "qty", "month", "approved", "status", "created_at", "updated_at" ];
 
-const ALLOWED_UPDATE_FIELDS = [ "itemdcode", "itemcode", "grpname", "type", "qty", "month", "remarks", "approved", "approved_by", "approved_at", "updated_by", "updated_at" ];
+const ALLOWED_UPDATE_FIELDS = [ "itemdcode", "itemcode", "grpname", "type", "qty", "month", "remarks", "status", "approved", "approved_by", "approved_at", "updated_by", "updated_at" ];
 
 /** Audit cols store user name snapshot (not live user id). */
 const DEFAULT_FIELDS = [ "s.id", "s.itemdcode", "s.itemcode", "s.grpname", "s.type", "s.qty", "s.month", "s.remarks",
-  "s.approved", "s.approved_by", "s.approved_at", "s.created_by", "s.created_at", "s.updated_by", "s.updated_at", "s.deleted_by", "s.deleted_at",
+  "s.status", "s.approved", "s.approved_by", "s.approved_at", "s.created_by", "s.created_at", "s.updated_by", "s.updated_at", "s.deleted_by", "s.deleted_at",
   "s.created_by AS created_by_name", "s.updated_by AS updated_by_name", "s.approved_by AS approved_by_name", "s.deleted_by AS deleted_by_name",
 ];
 
@@ -150,17 +151,27 @@ export const insertShortage = async (data) => {
     qty,
     month,
     remarks = null,
+    status = null,
     approved = false,
     approved_by = null,
     approved_at = null,
     created_by,
   } = data;
 
+  const isApproved = Boolean(approved);
+  const statusCode = Number.isFinite(Number(status))
+    ? Number(status)
+    : (isApproved ? SHORTAGE_STATUS.APPROVED : SHORTAGE_STATUS.PENDING);
+  const text = remarks == null ? "" : String(remarks).trim();
+  const remarksArr = Array.isArray(remarks)
+    ? remarksForDb(remarks)
+    : (text ? appendRemark([], { remark: text, status: statusCode, by: created_by || "system" }) : []);
+
   const [row] = await dbQuery(
     `INSERT INTO ${T.SHORTAGE}
-       (itemdcode, itemcode, grpname, type, qty, month, remarks,
+       (itemdcode, itemcode, grpname, type, qty, month, remarks, status,
         approved, approved_by, approved_at, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6::date, $7, $8, $9, $10, $11)
+     VALUES ($1, $2, $3, $4, $5, $6::date, $7::jsonb, $8, $9, $10, $11, $12)
      RETURNING *`,
     [
       itemdcode,
@@ -169,8 +180,9 @@ export const insertShortage = async (data) => {
       type,
       qty,
       month,
-      remarks,
-      Boolean(approved),
+      JSON.stringify(remarksArr),
+      statusCode,
+      isApproved,
       approved_by,
       approved_at,
       created_by,
@@ -186,7 +198,7 @@ export const updateShortages = async (fields = {}, filters = {}) => {
 
   for (const k in fields) {
     if (ALLOWED_UPDATE_FIELDS.includes(k)) {
-      safeFields[k] = fields[k];
+      safeFields[k] = k === "remarks" ? JSON.stringify(remarksForDb(fields[k])) : fields[k];
     }
   }
 
@@ -203,7 +215,9 @@ export const updateShortages = async (fields = {}, filters = {}) => {
   if (!filterKeys.length) throw new Error("No valid filters provided");
 
   const values = [...Object.values(safeFields), ...Object.values(safeFilters)];
-  const setClause = fieldKeys.map((k, i) => `${k} = $${i + 1}`).join(", ");
+  const setClause = fieldKeys
+    .map((k, i) => (k === "remarks" ? `remarks = $${i + 1}::jsonb` : `${k} = $${i + 1}`))
+    .join(", ");
   const whereClause = filterKeys
     .map((k, i) => `${k} = $${fieldKeys.length + i + 1}`)
     .join(" AND ");

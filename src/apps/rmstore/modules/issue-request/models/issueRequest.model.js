@@ -766,10 +766,12 @@ async function enrichCoilsFromMaster(coils = []) {
  * Table: rmstore_in_process_request (approved, is_deleted = false only)
  *   reject_coil / reject_lot  → coils[].qty            (reject weight)
  *   consume / return          → coils[].remaining_qty  (balance leftover)
+ *   reassign                  → balance moves source − / target +
  * JC: coils[].pjobcardno → else out_uid → rmstore_out_entry.pjobcardno
- * Skip: reassign lines, AUTO_FROM_* rows
+ * Skip: AUTO_FROM_* rows
  *
- * net issued = gross issue/store-out − (reject + balance)
+ * net issued = gross issue/store-out − (reject + balance − reassign transfer-in)
+ * Target-only reassign JCs (no prior Issue Request) still return a row so Issued shows.
  */
 export const findIssuedQtyByJobCards = async (jobCardNos = [], { excludeIssueUid = null } = {}) => {
   const keys = [
@@ -804,7 +806,7 @@ export const findIssuedQtyByJobCards = async (jobCardNos = [], { excludeIssueUid
     values
   );
 
-  // 2) Credit from IPR coils (reject + balance) — deleted IPR excluded
+  // 2) Credit from IPR coils (reject + balance + reassign) — deleted IPR excluded
   const jcKeys = [...new Set(keys.map(normalizeJobCardKey).filter(Boolean))];
   const creditByJc = new Map();
   const transferInByJc = new Map();
@@ -861,14 +863,30 @@ export const findIssuedQtyByJobCards = async (jobCardNos = [], { excludeIssueUid
     }
   }
 
-  // 3) Net
-  return (grossRows || []).map((r) => {
+  // 3) Net — one row per requested JC (incl. reassign-target-only, no prior Issue Request)
+  const grossByNk = new Map();
+  for (const r of grossRows || []) {
     const nk = normalizeJobCardKey(r.pjobcardno);
+    if (nk) grossByNk.set(nk, r);
+  }
+  const requestedByNk = new Map();
+  for (const raw of keys) {
+    const nk = normalizeJobCardKey(raw);
+    if (!nk || requestedByNk.has(nk)) continue;
+    requestedByNk.set(nk, raw);
+  }
+
+  return [...requestedByNk.entries()].map(([nk, pjobcardno]) => {
+    const r = grossByNk.get(nk);
+    const gross = Number(r?.issued_qty) || 0;
+    const approvedGross = Number(r?.approved_qty) || 0;
     const net = (creditByJc.get(nk) || 0) - (transferInByJc.get(nk) || 0);
     return {
-      ...r,
-      issued_qty: Math.max(0, (Number(r.issued_qty) || 0) - net),
-      approved_qty: Math.max(0, (Number(r.approved_qty) || 0) - net),
+      pjobcardno,
+      issued_qty: Math.max(0, gross - net),
+      approved_qty: Math.max(0, approvedGross - net),
+      request_count: Number(r?.request_count || 0) || 0,
+      last_issue_uid: r?.last_issue_uid ?? null,
     };
   });
 };

@@ -51,8 +51,8 @@ function assertMpActionAllowed(_action, dateYmd, ctx = {}) {
 }
 
 /**
- * Calendar past: enrich from prod_plan_log (ts/min/mpdocno) + session events.
- * Cells themselves stay prod_plan_mp; future FIFO uses plan rows.
+ * Calendar past: enrich from prod_plan_log timestamps (+ mpdocno) + session events.
+ * Past paint / Consume = ts segments ∩ MP (not stored min). Cells stay prod_plan_mp.
  */
 async function enrichPlanRowsFromLog(planRows = []) {
   const list = planRows || [];

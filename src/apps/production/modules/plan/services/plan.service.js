@@ -138,27 +138,32 @@ export async function updateLine(body = {}, ctx) {
   const machineMove = macInOk != null && Number(existing.maccode) !== macInOk;
   const { perm, isSuperAdmin, user } = ctx;
 
-  if (statusIn === "complete") {
-    if (!perm.can_authorize && !isSuperAdmin) {
-      const err = new Error("Authorize permission required to complete a job card.");
+  // Add → Start / Complete · Edit → Hold / machine move · Authorize → approve Hold/Extend.
+  if (statusIn === "complete" || statusIn === "running") {
+    if (!perm.can_add && !isSuperAdmin) {
+      const err = new Error(
+        statusIn === "complete" ? "Add permission required to complete." : "Add permission required to start."
+      );
       err.statusCode = 403;
       throw err;
     }
-  } else if (machineMove) {
-    if (!perm.can_edit) {
-      const err = new Error("Edit permission required to move machine.");
+  } else if (statusIn === "hold" || machineMove) {
+    if (!perm.can_edit && !isSuperAdmin) {
+      const err = new Error(
+        machineMove ? "Edit permission required to move machine." : "Edit permission required to hold."
+      );
       err.statusCode = 403;
       throw err;
     }
-  } else if (!perm.can_add && !perm.can_edit) {
+  } else if (!perm.can_add && !perm.can_edit && !isSuperAdmin) {
     const err = new Error("Add or edit permission required.");
     err.statusCode = 403;
     throw err;
   }
 
-  /** Hold → pending approval only; status stays Running until authorize Accept. */
+  /** Hold → pending (or approve-on-save when Authorize + approve:true). */
   if (statusIn === "hold" && !machineMove) {
-    return requestHold({ docno, remark: body.remark }, ctx);
+    return requestHold({ docno, remark: body.remark, approve: body.approve }, ctx);
   }
 
   const logTs = new Date();
@@ -176,6 +181,8 @@ export async function updateLine(body = {}, ctx) {
     status: body.status,
     maccode: body.maccode,
     updated_by: user,
+    /** SA Complete: skip PE qty gate only — previous-stage Complete is always required. */
+    skipCompleteGates: statusIn === "complete" && Boolean(isSuperAdmin),
   });
 
   const nextMac = data?.maccode ?? data?.machine_id ?? existing.maccode ?? null;
@@ -187,6 +194,7 @@ export async function updateLine(body = {}, ctx) {
 
   let action = "status";
   let note = (fromStatus || "—") + " → " + (statusIn || "—") + " " + onMachine;
+  const remark = body.remark ? String(body.remark).trim() : null;
 
   if (machineMove) {
     action = "machine";
@@ -201,6 +209,7 @@ export async function updateLine(body = {}, ctx) {
     note = "Completed " + onMachine;
     if (processName) note = note + " · " + processName;
   }
+  if (remark && !machineMove) note = note + " — " + remark;
 
   const logMin = await actionMinutesForLog(docno, action, logTs);
   if (!(logMpDocno > 0)) {
@@ -219,6 +228,13 @@ export async function updateLine(body = {}, ctx) {
     note,
   });
 
+  if (statusIn === "complete") {
+    const jcNo = String(data?.pjobcardno || existing?.pjobcardno || "").trim();
+    return {
+      message: jcNo ? `${jcNo} completed. Put qty in bin via PE.` : "Completed. Put qty in bin via PE.",
+      data,
+    };
+  }
   return { message: "Plan line updated.", data };
 }
 
@@ -375,7 +391,7 @@ async function attachHoldMetrics(rows = []) {
  * Key = `jc` (all machines) and `jc:mac` (this machine / stage only).
  * Calendar + drawer must use per-machine — stage-2 time must not shrink stage-1 remain.
  *
- * Wall-clock only (shift_end − shift_start). Open runs (no end) skip.
+ * Wall-clock only (endtime − starttime). Open runs (no end) skip.
  * Never use netShiftHours (0.5h floor + lunch) — that is shift-master only.
  */
 async function loggedHoursByJc(pjcList = []) {
@@ -383,24 +399,24 @@ async function loggedHoursByJc(pjcList = []) {
   const list = [...new Set((pjcList || []).map((x) => String(x || "").trim()).filter(Boolean))];
   if (!list.length) return map;
   const rows = await dbQuery(
-    `SELECT jc, machine,
+    `SELECT pjobcardno, machine,
             CASE
-              WHEN shift_start IS NOT NULL AND shift_end IS NOT NULL AND shift_end > shift_start
-              THEN EXTRACT(EPOCH FROM (shift_end - shift_start)) / 3600.0
+              WHEN starttime IS NOT NULL AND endtime IS NOT NULL AND endtime > starttime
+              THEN EXTRACT(EPOCH FROM (endtime - starttime)) / 3600.0
               ELSE NULL
             END AS wall_hours
      FROM ${T.ENTRY}
-     WHERE COALESCE(is_deleted, false) = false AND jc = ANY($1::text[])`,
+     WHERE pjobcardno = ANY($1::text[])`,
     [list]
   );
   for (const row of rows || []) {
-    const jc = String(row.jc || "").trim();
+    const jc = String(row.pjobcardno || "").trim();
     if (!jc) continue;
     /**
-     * Wall clock only (shift_end − shift_start).
+     * Wall clock only (endtime − starttime).
      * Do NOT use netShiftHours here — that helper is for shift-master settings and
      * forces Math.max(0.5, …) + optional lunch −30m, which invents 0.5h on short/Hold entries.
-     * Open runs (no shift_end) → wall_hours NULL → skip until closed.
+     * Open runs (no endtime) → wall_hours NULL → skip until closed.
      */
     let h = Number(row.wall_hours);
     /** Ignore sub-minute noise from rapid Start→Hold toggles. */
@@ -721,10 +737,7 @@ function toPlanTableRow(row = {}) {
   };
   if (row.act_start) out.act_start = ts(row.act_start);
   if (row.act_end) out.act_end = ts(row.act_end);
-  // Audit — always include
-  out.created_by = row.created_by_name || row.created_by || null;
-  out.created_by_name = row.created_by_name || row.created_by || null;
-  out.created_at = row.created_at || null;
+  // Board edit audit (usere / datee only — no create/authorize cols on prod_plan)
   out.updated_by = row.updated_by_name || row.updated_by || null;
   out.updated_by_name = row.updated_by_name || row.updated_by || null;
   out.updated_at = row.updated_at || null;

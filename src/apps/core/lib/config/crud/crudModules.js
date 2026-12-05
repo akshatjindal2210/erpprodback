@@ -249,7 +249,7 @@ export const CRUD_MODULES = {
     idField: "id",
     // list SQL lives in shortage.model DEFAULT_FIELDS
     listFields: [],
-    filterFields: ["id", "itemdcode", "type", "approved", "month", "grpname", "from_date", "to_date"],
+    filterFields: ["id", "itemdcode", "type", "approved", "status", "month", "grpname", "from_date", "to_date"],
     searchFields: ["itemcode", "grpname", "type", "itemdcode"],
   },
   eng_process_master: {

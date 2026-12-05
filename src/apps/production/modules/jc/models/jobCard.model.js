@@ -2,6 +2,7 @@ import dbQuery, { withTransaction } from "../../../../../config/db/db.js";
 import { PRODUCTION_TABLES as T, ENGINEERING_TABLES as E, IMS_TABLES } from "../../../../../config/db/dbTables.js";
 import { findPrimeIdsByItems, loadStages, PROCESS_TYPE } from "../../../../engineering/modules/item-process/models/itemProcess.model.js";
 import { getImsMapsSafe, canonicalCode } from "../../../../ims/lib/utils/erp-api/lookup/imsLookup.js";
+import { latestRemarkText, shortageNotCancelledSql, SHORTAGE_STATUS } from "../../../../ims/modules/shortage/shortageStatus.js";
 import { rmItemMap, labelStageRm } from "../../../../rmstore/modules/production/utils/erpItems.js";
 import { sqlDocDtText } from "../../../../ims/modules/box/utils/inventory/boxInventorySql.js";
 import { formatPJobCardNo, JC_SERIES, JC_SERIES_DEFAULT, JC_SERIES_KEY, JC_START, JOB_CARD_STATUSES, JOB_CARD_STATUS_CODE, statusCodeFromLabel, statusLabelFromCode } from "../jobCard.config.js";
@@ -36,7 +37,7 @@ const resolveJcForPrimeItem = createResolveJcForItemService({
 
 export { JOB_CARD_STATUSES, JOB_CARD_STATUS_CODE, JC_SERIES, JC_SERIES_DEFAULT, JC_SERIES_KEY, statusCodeFromLabel, statusLabelFromCode };
 
-/** Linked shortages (ims_shortage.docno) all is_accepted = true. */
+/** Linked shortages (ims_shortage.docno) all status = Accepted (4). */
 export function shortageFullyApprovedSql(jcAlias = "") {
   const doc = jcAlias ? `${jcAlias}.docno` : "docno";
   return `(
@@ -47,7 +48,7 @@ export function shortageFullyApprovedSql(jcAlias = "") {
     AND NOT EXISTS (
       SELECT 1 FROM ${IMS_TABLES.SHORTAGE} s
       WHERE s.docno = ${doc} AND COALESCE(s.is_deleted, false) = false
-        AND s.is_accepted IS DISTINCT FROM true
+        AND s.status IS DISTINCT FROM ${SHORTAGE_STATUS.ACCEPTED}
     )
   )`;
 }
@@ -97,7 +98,7 @@ export async function findJobCardByShortageIds(shortageIds = []) {
   if (!ids.length) return null;
 
   const shortages = await dbQuery(
-    `SELECT id, itemdcode, is_accepted, docno FROM ${IMS_TABLES.SHORTAGE}
+    `SELECT id, itemdcode, status, docno FROM ${IMS_TABLES.SHORTAGE}
      WHERE id = ANY($1::int[]) AND COALESCE(is_deleted, false) = false`,
     [ids]
   );
@@ -124,7 +125,7 @@ export async function findJobCardByShortageIds(shortageIds = []) {
     }
   }
 
-  if (!shortages.every((s) => s.is_accepted === true)) return null;
+  if (!shortages.every((s) => Number(s.status) === SHORTAGE_STATUS.ACCEPTED)) return null;
 
   const { itemMap } = await getImsMapsSafe();
   const primeOf = (d) => Number(itemMap.get(canonicalCode(d))?.primitemdcode) || Number(d);
@@ -137,7 +138,12 @@ export async function findJobCardByShortageIds(shortageIds = []) {
     return findJobCard(resolved.jc.docno);
   }
 
-  // CREATE_NEW or Running/Hold/Complete only → new stub with THESE shortage ids' qty only.
+  // Same item already has an open/started JC — do not auto-create a 2nd stub here (SA Force New only via Accept).
+  if (resolved.outcome === JC_RESOLVE_OUTCOME.DUPLICATE_REQUIRES_PERMISSION) {
+    return null;
+  }
+
+  // CREATE_NEW → stub with THESE shortage ids' qty only.
   await applyShortageDecisionToJobCards({
     primeKeys: [primeKeys[0]],
     approved: true,
@@ -166,9 +172,10 @@ export async function loadQtyItemsByShortageIds(cards = []) {
   }
 
   const lines = await dbQuery(
-    `SELECT id, itemdcode, qty, is_accepted, accepted_remark, docno
+    `SELECT id, itemdcode, qty, remarks, docno, status
      FROM ${IMS_TABLES.SHORTAGE}
-     WHERE COALESCE(is_deleted, false) = false AND docno = ANY($1::int[])`,
+     WHERE COALESCE(is_deleted, false) = false AND docno = ANY($1::int[])
+       AND ${shortageNotCancelledSql()}`,
     [jcDocnos]
   );
   const byId = new Map(lines.map((r) => [Number(r.id), r]));
@@ -188,11 +195,11 @@ export async function loadQtyItemsByShortageIds(cards = []) {
 
     for (const sid of ids) {
       const row = byId.get(sid);
-      if (!row || row.is_accepted !== true) allApproved = false;
+      if (!row || Number(row.status) !== SHORTAGE_STATUS.ACCEPTED) allApproved = false;
       if (!row) continue;
       const dcode = Number(row.itemdcode);
       qtyByItem.set(dcode, (qtyByItem.get(dcode) || 0) + (Number(row.qty) || 0));
-      const r = String(row.accepted_remark ?? "").trim();
+      const r = latestRemarkText(row.remarks);
       if (r) remarks.push(r);
     }
 
@@ -213,7 +220,8 @@ export async function sumShortageQty(shortageIds = [], client = null) {
   const ids = [...new Set((shortageIds || []).map(Number).filter(Boolean))];
   if (!ids.length) return 0;
   const sql = `SELECT COALESCE(SUM(qty), 0)::float AS q FROM ${IMS_TABLES.SHORTAGE}
-               WHERE id = ANY($1::int[]) AND COALESCE(is_deleted, false) = false`;
+               WHERE id = ANY($1::int[]) AND COALESCE(is_deleted, false) = false
+                 AND ${shortageNotCancelledSql()}`;
   if (client) {
     const { rows } = await client.query(sql, [ids]);
     return Number(rows[0]?.q) || 0;
@@ -313,7 +321,7 @@ export async function updateJobCard(docno, fields = {}, client = null) {
   return row ?? null;
 }
 
-/** Linked shortage lines → pending again (is_accepted / accepted_remark / docno cleared). */
+/** Linked shortage lines → Production queue again (status Approved / docno cleared). */
 async function resetShortageApprovalForJobCard(shortageIds, jcDocno, client = null) {
   const ids = [...new Set((shortageIds || []).map(Number).filter(Boolean))];
   const docno = Number(jcDocno) || 0;
@@ -323,11 +331,11 @@ async function resetShortageApprovalForJobCard(shortageIds, jcDocno, client = nu
     : (sql, params) => dbQuery(sql, params);
   const rows = await run(
     `UPDATE ${IMS_TABLES.SHORTAGE}
-     SET is_accepted = NULL, accepted_remark = NULL, docno = NULL
+     SET status = $3, docno = NULL, approved = true
      WHERE COALESCE(is_deleted, false) = false
        AND (($1::int > 0 AND docno = $1) OR (cardinality($2::int[]) > 0 AND id = ANY($2::int[])))
      RETURNING id`,
-    [docno, ids]
+    [docno, ids, SHORTAGE_STATUS.APPROVED]
   );
   return rows.length;
 }
@@ -365,6 +373,7 @@ export async function applyShortageDecisionToJobCards({
   client = null,
   allowDuplicate = false,
   forceNew = false,
+  planqty: planqtyOverride = null,
 } = {}) {
   const keys = [...new Set((primeKeys || []).map(Number).filter(Boolean))];
   if (!keys.length) return 0;
@@ -373,9 +382,15 @@ export async function applyShortageDecisionToJobCards({
   const who = user ?? "system";
   /** forceNew still needs duplicate permission when a Pending/Planning merge target exists. */
   const skipMerge = Boolean(forceNew) && Boolean(allowDuplicate);
+  const overrideQty = (() => {
+    if (planqtyOverride == null || planqtyOverride === "") return null;
+    const n = Number(planqtyOverride);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  })();
 
+  const createdDocnos = [];
   const insertStubForIds = async (key, ids) => {
-    const planqty = await sumShortageQty(ids, client);
+    const planqty = overrideQty != null ? overrideQty : await sumShortageQty(ids, client);
     const insertStub = async (tx) => {
       await tx.query(`LOCK TABLE ${T.JC} IN EXCLUSIVE MODE`);
       const { rows: dr } = await tx.query(
@@ -389,9 +404,11 @@ export async function applyShortageDecisionToJobCards({
         [jcDocno, key, JOB_CARD_STATUS_CODE.PENDING, who, Number(planqty) || 0, series]
       );
       await linkShortageIdsToDocno(jcDocno, ids, { onlyWhenDocnoNull: false }, tx);
+      return jcDocno;
     };
-    if (client) await insertStub(client);
-    else await withTransaction(insertStub);
+    const jcDocno = client ? await insertStub(client) : await withTransaction(insertStub);
+    if (Number(jcDocno) > 0) createdDocnos.push(Number(jcDocno));
+    return jcDocno;
   };
 
   if (approved === true) {
@@ -437,10 +454,20 @@ export async function applyShortageDecisionToJobCards({
         continue;
       }
 
-      // CREATE_NEW or only Running/Hold/Complete → new JC = sum of THESE shortage ids only.
+      // Same item already has Running/Hold/Complete — 2nd JC only with SA / Force New + Duplicate perm.
+      if (resolved.outcome === JC_RESOLVE_OUTCOME.DUPLICATE_REQUIRES_PERMISSION && !skipMerge) {
+        const jc = resolved.conflicts?.[0];
+        const label = jc?.pjobcardno || (jc?.docno ? `#${jc.docno}` : "existing");
+        const err = new Error(`Job card ${label} already exists for this item. Merge into it, or ask Super Admin / special permission to Create Separate.`);
+        err.statusCode = 409;
+        err.code = "DUPLICATE_REQUIRES_PERMISSION";
+        throw err;
+      }
+
+      // CREATE_NEW (no open JC, or force-new permitted) → new stub = THESE shortage ids only.
       await insertStubForIds(key, ids);
     }
-    return keys.length;
+    return { count: keys.length, createdDocnos };
   }
 
   const shortageIds = [
@@ -472,7 +499,7 @@ export async function applyShortageDecisionToJobCards({
      WHERE is_deleted = false AND jcseriescode = $1 AND itemdcode = ANY($2::int[])`,
     [series, keys, user ?? null]
   );
-  return keys.length;
+  return { count: keys.length, createdDocnos: [] };
 }
 
 export async function listJobCardsForTooling(register, jcseriescode = JC_SERIES_DEFAULT) {
@@ -533,12 +560,14 @@ export async function resetJobCardToolingToPending({ primeKey, user, jcseriescod
   return row ?? null;
 }
 
-/** Stages + eng column RM (via loadStages). No Item RM Master. */
 export async function loadPrimeProcesses(itemDcodes = []) {
   const result = new Map();
   const primeByItem = await findPrimeIdsByItems(itemDcodes);
   if (!primeByItem.size) return result;
-  const [stageMap, rmMap] = await Promise.all([loadStages([...primeByItem.values()]), rmItemMap()]);
+  const [stageMap, rmMap] = await Promise.all([
+    loadStages([...primeByItem.values()], PROCESS_TYPE.PRIME),
+    rmItemMap(),
+  ]);
   for (const [itemDcode, primeId] of primeByItem) {
     const stages = stageMap.get(primeId)?.stages;
     if (stages?.length) result.set(itemDcode, await labelStageRm(stages, rmMap));
@@ -551,23 +580,44 @@ export async function checkPrimeAndFinish(primeDcode, itemDcodes = []) {
   const items = [...new Set(itemDcodes.map(Number))];
 
   const rows = await dbQuery(
-    `SELECT type, item_dcode, is_approved FROM ${E.ITEM_PROCESS} WHERE is_deleted = false AND item_dcode = ANY($1::int[])`,
+    `SELECT item_dcode, prime_process, finish_process, is_approved
+     FROM ${E.ITEM_PROCESS}
+     WHERE is_deleted = false AND item_dcode = ANY($1::int[])`,
     [[prime, ...items]]
   );
-  const findRow = (type, dcode) => rows.find((r) => Number(r.type) === type && Number(r.item_dcode) === dcode);
+  const byItem = new Map((rows || []).map((r) => [Number(r.item_dcode), r]));
 
   const { itemMap } = await getImsMapsSafe();
   const codeOf = (dcode) => itemMap.get(canonicalCode(dcode))?.item_code || String(dcode);
 
-  const primeRow = findRow(PROCESS_TYPE.PRIME, prime);
-  if (!primeRow) return `Prime Process not saved for ${codeOf(prime)}. Save it in Engineering → Prime Process Master.`;
-  if (!primeRow.is_approved) return `Prime Process of ${codeOf(prime)} is pending approval. Approve it in Engineering → Prime Process Master.`;
+  const primeRow = byItem.get(prime);
+  if (!primeRow?.prime_process) {
+    return `Prime Process not saved for ${codeOf(prime)}. Save it in Engineering → Prime Process Master.`;
+  }
+  if (!primeRow.is_approved) {
+    return `Prime Process of ${codeOf(prime)} is pending approval. Approve it in Engineering → Prime Process Master.`;
+  }
 
-  const notSaved = items.filter((d) => !findRow(PROCESS_TYPE.FG, d));
-  if (notSaved.length) return `Finish Process not saved for ${notSaved.map(codeOf).join(", ")}. Save it in Engineering → Finish Process Master.`;
+  let finishRequired = true;
+  try {
+    const { getProductionMaintainJobcardFinishValidation } = await import(
+      "../../../../core/configuration/models/appConfig.model.js"
+    );
+    finishRequired = await getProductionMaintainJobcardFinishValidation();
+  } catch {
+    finishRequired = true;
+  }
+  if (!finishRequired) return null;
 
-  const notApproved = items.filter((d) => !findRow(PROCESS_TYPE.FG, d).is_approved);
-  if (notApproved.length) return `Finish Process pending approval for ${notApproved.map(codeOf).join(", ")}. Approve it in Engineering → Finish Process Master.`;
+  const notSaved = items.filter((d) => !byItem.get(d)?.finish_process);
+  if (notSaved.length) {
+    return `Finish Process not saved for ${notSaved.map(codeOf).join(", ")}. Save it in Engineering → Finish Process Master.`;
+  }
+
+  const notApproved = items.filter((d) => !byItem.get(d)?.is_approved);
+  if (notApproved.length) {
+    return `Finish Process pending approval for ${notApproved.map(codeOf).join(", ")}. Approve it in Engineering → Finish Process Master.`;
+  }
 
   return null;
 }

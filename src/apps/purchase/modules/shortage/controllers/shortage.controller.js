@@ -1,5 +1,6 @@
 import { findShortages, findShortage, insertShortage, updateShortages, deleteShortages } from "../models/shortage.model.js";
 import { normalizeShortageMonth, SHORTAGE_BULK_IMPORT_TYPES, SHORTAGE_LIST_TYPES, SHORTAGE_TYPES } from "../shortage.config.js";
+import { SHORTAGE_STATUS, syncStatusFromApproved } from "../../../../ims/modules/shortage/shortageStatus.js";
 import { logActivity } from "../../../../core/lib/utils/activity/logActivity.js";
 import { getCrudModuleConfig } from "../../../../core/lib/config/crud/crudModules.js";
 import { extractListParams, sanitizeFilters } from "../../../../core/lib/utils/query/queryHelper.js";
@@ -274,6 +275,7 @@ async function applyShortageApproval(data, { mode, req, existing, autoApprove = 
     data.approved = true;
     data.approved_by = auditUserName(req) || "system";
     data.approved_at = new Date();
+    syncStatusFromApproved(data, existing);
     return data;
   }
 
@@ -288,6 +290,7 @@ async function applyShortageApproval(data, { mode, req, existing, autoApprove = 
       data.approved_by = null;
       data.approved_at = null;
     }
+    syncStatusFromApproved(data, null);
     return data;
   }
 
@@ -317,6 +320,7 @@ async function applyShortageApproval(data, { mode, req, existing, autoApprove = 
     auditAsName: true,
   });
 
+  syncStatusFromApproved(data, existing);
   return data;
 }
 
@@ -778,10 +782,11 @@ export const getShortageMasterList = async (req, res) => {
     const where = [`s.is_deleted = false`];
 
     pushMasterTypeFilter(where, values, filters);
+    // Approved report totals = IMS Approved (1) + Production Accepted (4); exclude Rejected/Cancelled.
     if (approved === true) {
-      where.push(`s.approved = true`);
+      where.push(`s.status IN (${SHORTAGE_STATUS.APPROVED}, ${SHORTAGE_STATUS.ACCEPTED})`);
     } else if (approved === false) {
-      where.push(`(s.approved = false OR s.approved IS NULL)`);
+      where.push(`s.status = ${SHORTAGE_STATUS.PENDING}`);
     }
     if (fromDate) {
       values.push(fromDate.slice(0, 10));

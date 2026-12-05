@@ -1,6 +1,7 @@
 /**
  * prod_plan_log / prod_plan_mp_log — SQL only.
- * Sessions: Start/Hold/Complete + ts + min + mpdocno → calendar past / Done.
+ * Sessions: Start/Hold/Complete + ts (+ mpdocno) → calendar past / Done.
+ * Column min is Extend ledger + Activity Log; past calc ignores it.
  */
 import dbQuery from "../../../../../config/db/db.js";
 import { PRODUCTION_TABLES as T, ENGINEERING_TABLES as E } from "../../../../../config/db/dbTables.js";
@@ -27,22 +28,31 @@ export async function insertMpLog(p) {
   return rows[0] || null;
 }
 
-/** Update plan log. touchAudit → datea/usera. */
+/** Update plan log. touchAudit → datea/usera. clearApproved → approved/usera/datea = NULL (undo → pending). */
 export async function updatePlanLog(docno, p) {
+  const clearApproved = Boolean(p.clearApproved);
   const rows = await dbQuery(
     `UPDATE ${T.PLAN_LOG}
      SET action   = COALESCE($2, action),
          oaction  = COALESCE($3, oaction),
          note     = COALESCE($4, note),
-         approved = COALESCE($5, approved),
+         approved = CASE WHEN $10::boolean THEN NULL ELSE COALESCE($5, approved) END,
          min      = COALESCE($6, min),
          datee    = NOW(),
          usere    = COALESCE($7, usere),
-         datea    = CASE WHEN $8::boolean THEN NOW() ELSE datea END,
-         usera    = CASE WHEN $8::boolean THEN COALESCE($9, usera) ELSE usera END
+         datea    = CASE
+                      WHEN $10::boolean THEN NULL
+                      WHEN $8::boolean THEN NOW()
+                      ELSE datea
+                    END,
+         usera    = CASE
+                      WHEN $10::boolean THEN NULL
+                      WHEN $8::boolean THEN COALESCE($9, usera)
+                      ELSE usera
+                    END
      WHERE docno = $1
      RETURNING docno`,
-    [docno, p.action, p.oaction, p.note, p.approved, p.min, p.usere, !!p.touchAudit, p.usera]
+    [docno, p.action, p.oaction, p.note, p.approved, p.min, p.usere, !!p.touchAudit, p.usera, clearApproved]
   );
   return rows[0] || null;
 }
@@ -89,6 +99,55 @@ export async function findPlanLog(docno) {
      ${PLAN_LOG_JOIN}
      WHERE l.docno = $1`,
     [docno]
+  );
+  return rows[0] || null;
+}
+
+/** True if a newer plan-changing log exists on this line (must step back newest first). */
+export async function hasLaterPlanChange(plandoc, afterDocno) {
+  const planId = Number(plandoc);
+  const id = Number(afterDocno);
+  if (!(planId > 0) || !(id > 0)) return false;
+  const rows = await dbQuery(
+    `SELECT docno FROM ${T.PLAN_LOG}
+     WHERE plandoc = $1 AND docno > $2
+       AND action IN (
+         'start', 'complete', 'machine',
+         'hold', 'hold_request', 'hold_reject',
+         'extend', 'extend_request', 'extend_reject'
+       )
+     ORDER BY docno ASC LIMIT 1`,
+    [planId, id]
+  );
+  return Boolean(rows?.[0]);
+}
+
+/** Hard-delete one log row. Optional `actions` = only those action names. */
+export async function deletePlanLog(docno, actions = null) {
+  const id = Number(docno);
+  if (!(id > 0)) return null;
+  if (Array.isArray(actions) && actions.length) {
+    const rows = await dbQuery(
+      `DELETE FROM ${T.PLAN_LOG} WHERE docno = $1 AND action = ANY($2::text[]) RETURNING docno`,
+      [id, actions]
+    );
+    return rows[0] || null;
+  }
+  const rows = await dbQuery(`DELETE FROM ${T.PLAN_LOG} WHERE docno = $1 RETURNING docno`, [id]);
+  return rows[0] || null;
+}
+
+/** Cancel pending Hold / Extend request only. */
+export async function deletePendingRequestLog(docno) {
+  const id = Number(docno);
+  if (!(id > 0)) return null;
+  const rows = await dbQuery(
+    `DELETE FROM ${T.PLAN_LOG}
+     WHERE docno = $1
+       AND action IN ('extend_request', 'hold_request')
+       AND approved IS NULL
+     RETURNING docno`,
+    [id]
   );
   return rows[0] || null;
 }
@@ -182,7 +241,8 @@ export async function planActWindowsByPlanDocnos(docnos = []) {
 
 /**
  * Chronological Start / Hold / Complete events for calendar run sessions.
- * at = COALESCE(ts, datec) · min = session duration · mpdocno → prod_plan_mp cell.
+ * at = COALESCE(ts, datec) · mpdocno → prod_plan_mp cell.
+ * min is returned for Activity Log only — session builders must ignore it.
  */
 export async function listRunSessionEventsByPlanDocnos(docnos = []) {
   const ids = uniqDocnos(docnos);

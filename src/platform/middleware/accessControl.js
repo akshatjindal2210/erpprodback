@@ -3,6 +3,7 @@ import { MST_TABLES as M } from "../../config/db/dbTables.js";
 import { getCachedPermissions, setCachedPermissions } from "../../config/auth/permissionCache.js";
 import { findUserAppAccess } from "../../apps/core/identity/permissions/models/permission.model.js";
 import { getEffectivePermissions } from "../../apps/core/identity/attributes/models/attribute.model.js";
+import { orPermissionRows } from "../../apps/core/identity/permissions/utils/effectivePermissions.js";
 
 import { MODULE_DISABLED_MESSAGE, NO_ACCESS_MESSAGE } from "../constants/messages.js";
 import { APP_META } from "../../config/portal/portalModules.js";
@@ -148,10 +149,14 @@ function checkModuleAccess(moduleName, actions) {
 
 /**
  * Allow if the user satisfies ANY of the given { moduleName, actions } pairs.
- * Attaches `req.permission` from the first matching alternative (order matters).
+ * Default: attach `req.permission` from the first match (order matters).
+ * `merge: true` ORs every matching module — use when one API is shared by
+ * several modules and the user may hold a different single flag on each.
  * @param {Array<{ moduleName: string, actions: string | string[] }>} alternatives
+ * @param {{ merge?: boolean }} [options]
  */
-export const accessControlAny = (alternatives) => {
+export const accessControlAny = (alternatives, options = {}) => {
+  const mergeMatches = options.merge === true;
   return async (req, res, next) => {
     try {
       const user = req.user;
@@ -180,6 +185,7 @@ export const accessControlAny = (alternatives) => {
         return res.status(403).json({ success: false, message: NO_ACCESS_MESSAGE });
       }
 
+      const matched = [];
       for (const alt of alternatives) {
         const { moduleName, actions } = alt;
         if (!moduleName) continue;
@@ -207,8 +213,12 @@ export const accessControlAny = (alternatives) => {
         if (modulePerm && modulePerm.module_is_active !== false) {
           const isAllowed = actionList.some((action) => modulePerm[`can_${action}`]);
           if (isAllowed) {
-            req.permission = modulePerm;
-            return next();
+            if (!mergeMatches) {
+              req.permission = modulePerm;
+              return next();
+            }
+            matched.push(modulePerm);
+            continue;
           }
         }
 
@@ -229,6 +239,11 @@ export const accessControlAny = (alternatives) => {
             return next();
           }
         }
+      }
+
+      if (mergeMatches && matched.length) {
+        req.permission = orPermissionRows(matched);
+        return next();
       }
 
       return res.status(403).json({

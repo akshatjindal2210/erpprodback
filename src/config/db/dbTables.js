@@ -134,7 +134,8 @@ export const DB_TABLES = {
     "prod_plan_log",
     "prod_plan_mp_log",
     "prod_entry",
-    "prod_bin_manage",
+    "prod_entry_log",
+    "prod_bin_transaction",
   ],
 
   /** Engineering application tables. */

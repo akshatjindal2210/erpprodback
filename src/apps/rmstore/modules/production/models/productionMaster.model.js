@@ -1,11 +1,41 @@
 import dbQuery from "../../../../../config/db/db.js";
-import { RMSTORE_TABLES as T } from "../../../../../config/db/dbTables.js";
+import { ENGINEERING_TABLES as E } from "../../../../../config/db/dbTables.js";
+import { canonicalCode } from "../../../../ims/lib/utils/erp-api/lookup/imsLookup.js";
+import { fgLabelMap } from "../utils/erpItems.js";
 import { enrichProductionRow } from "../utils/productionRmHelpers.js";
 
-const TBL = T.MASTER_PRODUCTION;
+/** RM Store reads Item RM from Engineering. Writes stay on the Engineering screens. */
+const TBL = E.ITEM_PROCESS;
 
-const ALLOWED_FILTER_FIELDS = ["production_id", "item_dcode", "approved", "from_date", "to_date"];
-const ALLOWED_SORT_FIELDS = ["production_id", "item_dcode", "item_code", "approved", "created_at", "updated_at"];
+const SELECT_COLS = `
+  item_dcode,
+  rm_items,
+  is_approved AS approved,
+  approved_by,
+  approved_at,
+  is_deleted,
+  deleted_by,
+  deleted_at,
+  created_by,
+  created_at,
+  updated_by,
+  updated_at
+`;
+
+const HAS_RM = `jsonb_typeof(COALESCE(rm_items, '[]'::jsonb)) = 'array' AND jsonb_array_length(COALESCE(rm_items, '[]'::jsonb)) > 0`;
+
+const FILTER_COLUMN = {
+  item_dcode: "item_dcode",
+  approved: "is_approved",
+};
+
+const SORT_COLUMN = {
+  item_dcode: "item_dcode",
+  item_code: "item_dcode",
+  approved: "is_approved",
+  created_at: "created_at",
+  updated_at: "updated_at",
+};
 
 function normalizeApprovedFilter(value) {
   if (value === undefined || value === null || value === "") return undefined;
@@ -19,15 +49,31 @@ function normalizeApprovedFilter(value) {
   return value;
 }
 
-export const findProductions = async ({ filters = {}, search, sort = {}, page = 1, limit = 10 }) => {
+function sortSql(sort = {}) {
+  const col = SORT_COLUMN[sort.by] || "item_dcode";
+  const order = sort.order === "ASC" ? "ASC" : "DESC";
+  return `${col} ${order}`;
+}
+
+async function attachFgLabels(rows) {
+  const labels = await fgLabelMap();
+  return (rows || []).map((row) => {
+    const fg = labels.get(canonicalCode(row.item_dcode));
+    return enrichProductionRow({
+      ...row,
+      item_code: fg?.item_code || row.item_code || "",
+      item_desc: fg?.item_desc || row.item_desc || "",
+    });
+  });
+}
+
+function buildWhere(filters = {}) {
   const values = [];
   let i = 1;
-  const conds = ["is_deleted = false"];
+  const conds = ["is_deleted = false", HAS_RM];
 
   for (const [key, rawVal] of Object.entries(filters)) {
     if (rawVal === undefined || rawVal === null || rawVal === "") continue;
-    if (!ALLOWED_FILTER_FIELDS.includes(key)) continue;
-
     if (key === "from_date") {
       values.push(rawVal);
       conds.push(`created_at >= $${i++}`);
@@ -38,34 +84,47 @@ export const findProductions = async ({ filters = {}, search, sort = {}, page = 
       conds.push(`created_at <= $${i++}`);
       continue;
     }
+    const column = FILTER_COLUMN[key];
+    if (!column) continue;
     const val = key === "approved" ? normalizeApprovedFilter(rawVal) : rawVal;
     values.push(val);
-    conds.push(`${key} = $${i++}`);
+    conds.push(`${column} = $${i++}`);
   }
 
-  if (search) {
-    values.push(`%${search}%`);
-    conds.push(
-      `(item_dcode::text ILIKE $${i} OR COALESCE(item_code, '') ILIKE $${i} OR COALESCE(item_desc, '') ILIKE $${i} OR rm_items::text ILIKE $${i})`
-    );
-    i++;
-  }
+  return { where: `WHERE ${conds.join(" AND ")}`, values };
+}
 
-  const where = `WHERE ${conds.join(" AND ")}`;
-  const [{ count }] = await dbQuery(`SELECT COUNT(*) FROM ${TBL} ${where}`, values);
-
+export const findProductions = async ({ filters = {}, search, sort = {}, page = 1, limit = 10 }) => {
+  const { where, values } = buildWhere(filters);
   const safePage = Math.max(1, Number(page) || 1);
   const safeLimit = Math.min(1000, Math.max(1, Number(limit) || 10));
-  const sortByField = ALLOWED_SORT_FIELDS.includes(sort.by) ? sort.by : "production_id";
-  const sortOrder = sort.order === "ASC" ? "ASC" : "DESC";
+  const orderBy = sortSql(sort);
 
+  if (search && String(search).trim()) {
+    const rows = await dbQuery(`SELECT ${SELECT_COLS} FROM ${TBL} ${where} ORDER BY ${orderBy}`, values);
+    const labeled = await attachFgLabels(rows);
+    const q = String(search).trim().toLowerCase();
+    const matched = labeled.filter((row) => {
+      const blob = `${row.item_dcode} ${row.item_code || ""} ${row.item_desc || ""} ${JSON.stringify(row.rm_items || [])}`.toLowerCase();
+      return blob.includes(q);
+    });
+    const start = (safePage - 1) * safeLimit;
+    return {
+      data: matched.slice(start, start + safeLimit),
+      total: matched.length,
+      page: safePage,
+      limit: safeLimit,
+    };
+  }
+
+  const [{ count }] = await dbQuery(`SELECT COUNT(*) FROM ${TBL} ${where}`, values);
   const rows = await dbQuery(
-    `SELECT * FROM ${TBL} ${where} ORDER BY ${sortByField} ${sortOrder} LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
+    `SELECT ${SELECT_COLS} FROM ${TBL} ${where} ORDER BY ${orderBy} LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
     [...values, safeLimit, (safePage - 1) * safeLimit]
   );
 
   return {
-    data: rows.map(enrichProductionRow),
+    data: await attachFgLabels(rows),
     total: Number(count),
     page: safePage,
     limit: safeLimit,
@@ -73,52 +132,22 @@ export const findProductions = async ({ filters = {}, search, sort = {}, page = 
 };
 
 export const findProduction = async (filters) => {
-  const keys = Object.keys(filters);
+  const keys = Object.keys(filters).filter(
+    (k) => FILTER_COLUMN[k] && filters[k] !== undefined && filters[k] !== null && filters[k] !== ""
+  );
   if (!keys.length) return null;
-  const conds = keys.map((k, idx) => `${k} = $${idx + 1}`).join(" AND ");
-  const [row] = await dbQuery(`SELECT * FROM ${TBL} WHERE ${conds} AND is_deleted = false LIMIT 1`, Object.values(filters));
-  return row ? enrichProductionRow(row) : null;
-};
-
-export const insertProduction = async (data) => {
+  const values = keys.map((k) => (k === "approved" ? normalizeApprovedFilter(filters[k]) : filters[k]));
+  const conds = keys.map((k, idx) => `${FILTER_COLUMN[k]} = $${idx + 1}`).join(" AND ");
   const [row] = await dbQuery(
-    `INSERT INTO ${TBL}
-     (item_dcode, item_code, item_desc, rm_items, approved, approved_by, approved_at, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-     RETURNING *`,
-    [
-      data.item_dcode,
-      data.item_code,
-      data.item_desc,
-      JSON.stringify(data.rm_items || []),
-      data.approved === true,
-      data.approved_by ?? null,
-      data.approved_at ?? null,
-      data.created_by,
-    ]
+    `SELECT ${SELECT_COLS} FROM ${TBL} WHERE ${conds} AND is_deleted = false AND ${HAS_RM} LIMIT 1`,
+    values
   );
-  return enrichProductionRow(row);
+  if (!row) return null;
+  const [labeled] = await attachFgLabels([row]);
+  return labeled;
 };
 
-export const updateProductions = async (fields, id) => {
-  if (fields.rm_items != null && typeof fields.rm_items !== "string") {
-    fields.rm_items = JSON.stringify(fields.rm_items);
-  }
-  const keys = Object.keys(fields);
-  if (!keys.length) return findProduction({ production_id: id });
-  const setClause = keys.map((k, idx) => `${k} = $${idx + 1}`).join(", ");
-  const [row] = await dbQuery(
-    `UPDATE ${TBL} SET ${setClause} WHERE production_id = $${keys.length + 1} AND is_deleted = false RETURNING *`,
-    [...Object.values(fields), id]
-  );
-  return row ? enrichProductionRow(row) : null;
-};
-
-export const deleteProductions = async (id, deleted_by) => {
-  await dbQuery(`UPDATE ${TBL} SET is_deleted = true, deleted_at = NOW(), deleted_by = $1 WHERE production_id = $2`, [deleted_by, id]);
-};
-
-/** One FG from Item RM Master (same idea as shop-floor job card): first approved link for this RM wire. */
+/** One FG whose Engineering RM list includes this wire. */
 export const findProductionFgForRmWire = async ({ item_code, item_dcode } = {}) => {
   const code = item_code ? String(item_code).trim() : "";
   const dcodeNum = item_dcode != null && item_dcode !== "" ? Number(item_dcode) : NaN;
@@ -138,29 +167,27 @@ export const findProductionFgForRmWire = async ({ item_code, item_dcode } = {}) 
   }
 
   const [row] = await dbQuery(
-    `SELECT item_code, item_desc
+    `SELECT item_dcode
      FROM ${TBL}
      WHERE is_deleted = false
+       AND ${HAS_RM}
        AND EXISTS (
          SELECT 1 FROM jsonb_array_elements(COALESCE(rm_items, '[]'::jsonb)) elem
          WHERE ${rmMatch.join(" OR ")}
        )
-     ORDER BY approved DESC NULLS LAST, production_id DESC
+     ORDER BY is_approved DESC NULLS LAST, item_dcode DESC
      LIMIT 1`,
     values
   );
-
   if (!row) return null;
-  const fgCode = row.item_code ? String(row.item_code).trim() : "";
+
+  const fg = (await fgLabelMap()).get(canonicalCode(row.item_dcode));
+  const fgCode = fg?.item_code ? String(fg.item_code).trim() : "";
   if (!fgCode) return null;
-  const fgDesc = row.item_desc ? String(row.item_desc).trim() : "";
-  return {
-    fg_item_code: fgCode,
-    fg_item_desc: fgDesc || null,
-  };
+  return { fg_item_code: fgCode, fg_item_desc: fg?.item_desc ? String(fg.item_desc).trim() : null };
 };
 
-/** All distinct approved FG items whose production mapping includes this RM wire. */
+/** Approved Engineering rows whose RM list includes this wire. */
 export async function findApprovedFgItemsForRmWire({ item_code, item_dcode } = {}) {
   const code = item_code ? String(item_code).trim().replace(/\s+/g, " ") : "";
   const dcodeNum = item_dcode != null && item_dcode !== "" ? Number(item_dcode) : NaN;
@@ -171,7 +198,6 @@ export async function findApprovedFgItemsForRmWire({ item_code, item_dcode } = {
   let i = 1;
   const rmMatch = [];
   if (code) {
-    // Collapse internal spaces so coil vs production master codes still match.
     rmMatch.push(
       `regexp_replace(UPPER(TRIM(COALESCE(elem->>'rm_item_code', ''))), '\\s+', ' ', 'g') = $${i++}::text`
     );
@@ -183,10 +209,11 @@ export async function findApprovedFgItemsForRmWire({ item_code, item_dcode } = {
   }
 
   const rows = await dbQuery(
-    `SELECT DISTINCT item_dcode, item_code
+    `SELECT DISTINCT item_dcode
      FROM ${TBL}
      WHERE is_deleted = false
-       AND approved = true
+       AND is_approved = true
+       AND ${HAS_RM}
        AND EXISTS (
          SELECT 1 FROM jsonb_array_elements(COALESCE(rm_items, '[]'::jsonb)) elem
          WHERE ${rmMatch.join(" OR ")}
@@ -194,15 +221,13 @@ export async function findApprovedFgItemsForRmWire({ item_code, item_dcode } = {
     values
   );
 
-  return (rows || []).map((r) => ({
-    item_dcode: r.item_dcode ?? null,
-    item_code: r.item_code ? String(r.item_code).trim() : "",
-  }));
+  return attachFgLabels(rows);
 }
 
-/** Approved FG mappings — RM list order = wire sequence (1 = primary). */
+/** Approved RM lists. Wire order in rm_items is the sequence (1 = primary). */
 export async function findApprovedProductionRowsLite() {
-  return dbQuery(
-    `SELECT item_dcode, item_code, rm_items FROM ${TBL} WHERE is_deleted = false AND approved = true`
+  const rows = await dbQuery(
+    `SELECT item_dcode, rm_items FROM ${TBL} WHERE is_deleted = false AND is_approved = true AND ${HAS_RM}`
   );
+  return attachFgLabels(rows);
 }

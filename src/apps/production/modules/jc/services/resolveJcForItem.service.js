@@ -131,6 +131,14 @@ export function createResolveJcForItemService({
     }
 
     if (runningConflicts.length) {
+      // SA / Force New may open a 2nd JC for the same item; everyone else is blocked.
+      if (forceNew) {
+        return {
+          outcome: JC_RESOLVE_OUTCOME.CREATE_NEW,
+          jc: null,
+          conflicts: toConflictPayload(runningConflicts),
+        };
+      }
       return {
         outcome: JC_RESOLVE_OUTCOME.DUPLICATE_REQUIRES_PERMISSION,
         jc: null,

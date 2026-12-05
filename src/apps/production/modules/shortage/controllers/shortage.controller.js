@@ -1,10 +1,12 @@
 import { findShortages, findShortage, insertShortage, updateShortages, deleteShortages } from "../models/shortage.model.js";
 import { normalizeShortageMonth, SHORTAGE_BULK_IMPORT_TYPES, SHORTAGE_LIST_TYPES, SHORTAGE_TYPES, fromDateSql } from "../shortage.config.js";
+import { SHORTAGE_STATUS, syncStatusFromApproved } from "../../../../ims/modules/shortage/shortageStatus.js";
 import { logActivity } from "../../../../core/lib/utils/activity/logActivity.js";
 import { getCrudModuleConfig } from "../../../../core/lib/config/crud/crudModules.js";
 import { extractListParams, sanitizeFilters } from "../../../../core/lib/utils/query/queryHelper.js";
 import { sanitizeSearch } from "../../../../core/lib/utils/helper/helper.js";
 import { applyApprovalWorkflow, normalizeApprovedInput, auditUserName, applyApprovalUpdateFields } from "../../../../core/lib/utils/auth/approval.js";
+import { assertSplitEditAuthorize } from "../../../../core/lib/utils/auth/permissionDays.js";
 import { parsePositiveIntId } from "../../../../core/lib/utils/query/parseId.js";
 import { enrichRowsWithIMS, getImsMapsSafe, canonicalCode } from "../../../../ims/lib/utils/erp-api/lookup/imsLookup.js";
 import { getItemsMonthlyPackingUsedBatch } from "../../../../ims/lib/utils/inventory/monthlyPackingLimit.js";
@@ -280,6 +282,7 @@ async function applyShortageApproval(data, { mode, req, existing, autoApprove = 
     data.approved = true;
     data.approved_by = auditUserName(req) || "system";
     data.approved_at = new Date();
+    syncStatusFromApproved(data, existing);
     return data;
   }
 
@@ -294,6 +297,7 @@ async function applyShortageApproval(data, { mode, req, existing, autoApprove = 
       data.approved_by = null;
       data.approved_at = null;
     }
+    syncStatusFromApproved(data, null);
     return data;
   }
 
@@ -314,6 +318,16 @@ async function applyShortageApproval(data, { mode, req, existing, autoApprove = 
     (data.month !== undefined && !sameMonth(data.month, existing?.month)) ||
     (data.remarks !== undefined && !sameText(data.remarks, existing?.remarks));
 
+  const denied = assertSplitEditAuthorize(req, {
+    business: hasBusinessChanges,
+    approving: incoming === true,
+  });
+  if (denied) {
+    const err = new Error(denied.message);
+    err.statusCode = denied.status;
+    throw err;
+  }
+
   applyApprovalUpdateFields({
     req,
     fields: data,
@@ -323,6 +337,7 @@ async function applyShortageApproval(data, { mode, req, existing, autoApprove = 
     auditAsName: true,
   });
 
+  syncStatusFromApproved(data, existing);
   return data;
 }
 
@@ -787,10 +802,11 @@ export const getShortageMasterList = async (req, res) => {
     const where = [`s.is_deleted = false`, fromDateSql("s")]; // only entries from SHORTAGE_FROM_DATE
 
     pushMasterTypeFilter(where, values, filters);
+    // Approved report totals = IMS Approved (1) + Production Accepted (4); exclude Rejected/Cancelled.
     if (approved === true) {
-      where.push(`s.approved = true`);
+      where.push(`s.status IN (${SHORTAGE_STATUS.APPROVED}, ${SHORTAGE_STATUS.ACCEPTED})`);
     } else if (approved === false) {
-      where.push(`(s.approved = false OR s.approved IS NULL)`);
+      where.push(`s.status = ${SHORTAGE_STATUS.PENDING}`);
     }
     if (fromDate) {
       values.push(fromDate.slice(0, 10));

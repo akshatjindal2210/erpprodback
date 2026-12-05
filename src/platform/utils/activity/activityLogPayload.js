@@ -85,6 +85,11 @@ const ENTITY_LABELS = {
   rm_spec_master: "RM spec",
   rm_store_location_master: "store location",
   production_location_master: "production location",
+  production_sequence: "production sequence",
+  production_job_card: "job card",
+  production_bin_manage: "bin manage",
+  entry: "entry",
+  production_entry: "entry",
 };
 
 const ACTION_VERBS = {
@@ -109,6 +114,7 @@ const ACTION_VERBS = {
   UPDATE_REVERT: "Updated and set to pending",
   SAVE_DRAFT: "Saved draft for",
   REJECT: "Rejected",
+  UNDO: "Deleted",
   GENERATE_STORE_OUT: "Generated store out for",
   ASSIGN: "Assigned",
   REASSIGN: "Reassigned",
@@ -775,10 +781,61 @@ function buildInfo(actionType, record, extra) {
   return Object.keys(info).length ? info : null;
 }
 
+function isProdEntryEntity(entity) {
+  const key = String(entity || "").toLowerCase();
+  return key === "entry" || key === "production_entry";
+}
+
 export function buildActivityLogPayload({ action, entity, entity_id = null, record = null, details = null, meta = null }) {
   const actionType = toActionType(action);
   const { numeric, ref } = parseEntityId(entity_id);
   const extra = normalizeExtra(details, meta);
+
+  // Production Entry — short title + SUMMARY pills (changes / snap), Activity-Log UI style.
+  if (isProdEntryEntity(entity)) {
+    const verb = ACTION_VERBS[actionType] || actionType;
+    const description = ref
+      ? `${verb} entry, id ${ref}`
+      : String(extra?.change || extra?.summary || "").trim() || `${verb} entry`;
+    const info = {};
+    const put = (label, value) => {
+      if (value == null || value === "") return;
+      info[label] = value;
+    };
+    const ch = extra?.changes;
+    if (ch && typeof ch === "object" && !Array.isArray(ch) && Object.keys(ch).length) {
+      for (const [label, value] of Object.entries(ch)) put(label, value);
+    } else if (Array.isArray(ch) && ch.length) {
+      for (const c of ch) {
+        const label = String(c.label || c.field || "").trim();
+        if (!label) continue;
+        put(label, `${c.from ?? "—"} → ${c.to ?? "—"}`);
+      }
+    } else {
+      // Compact flat detail (or legacy snap)
+      const snap = extra?.snap && typeof extra.snap === "object" ? extra.snap : {};
+      put("JC", extra?.jc || extra?.pjobcardno || snap.pjobcardno || snap.jc);
+      put("Machine", extra?.machine ?? snap.machine);
+      put("Shift", extra?.shift ?? snap.shift);
+      put("Prd", extra?.prd ?? extra?.prdqty ?? snap.prdqty ?? snap.prd);
+      put("OK", extra?.ok ?? extra?.okqty ?? snap.okqty ?? snap.ok);
+      put("Rej", extra?.rej ?? extra?.rejqty ?? snap.rejqty ?? snap.rej);
+      put("Loss", extra?.lose ?? extra?.loseqty ?? snap.loseqty ?? snap.lose);
+      put("In bin", extra?.inbin || snap.inbin);
+      put("Out bin", extra?.outbin || snap.outbin);
+      put("Remark", extra?.remark || snap.remark);
+    }
+    const log_data = { summary: description };
+    if (ref) log_data.ref = ref;
+    if (Object.keys(info).length) log_data.info = info;
+    return {
+      description,
+      log_data,
+      entity_id: ref || (numeric != null ? String(numeric) : null),
+      entity_ref: ref,
+    };
+  }
+
   const description = buildSimpleDescription(actionType, entity, ref, record, extra);
 
   const log_data = { summary: description };
@@ -821,6 +878,22 @@ function normalizeMiddlewareBody(body) {
 
 export function buildMiddlewareLogPayload({actionType, module, entityId = null, body = null, responseData = null, route = ""}) {
   const normalizedBody = normalizeMiddlewareBody(body);
+
+  // Entry writes should use controller logActivity; if middleware still fires, keep text-only.
+  if (isProdEntryEntity(module)) {
+    const id = entityId ?? responseData?.docno ?? normalizedBody?.docno ?? normalizedBody?.id;
+    const change =
+      String(responseData?.log_summary || normalizedBody?.log_summary || "").trim() ||
+      buildSimpleDescription(actionType, module, id != null ? String(id) : null, null, null);
+    return buildActivityLogPayload({
+      action: actionType,
+      entity: module,
+      entity_id: id,
+      record: null,
+      details: { change },
+    });
+  }
+
   const payload = buildActivityLogPayload({
     action: actionType,
     entity: module,

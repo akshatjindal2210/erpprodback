@@ -164,11 +164,7 @@ export async function getShortageQtyPercentage() {
   return 0;
 }
 
-/**
- * Allowed extra dispatch % over schedule balance for Forwarding Note.
- * Example: balance 1000, 10% => max allowed 1100.
- */
-/** When true, Maintain Job Card cannot save a process plan until tooling is Yes. */
+/** Maintain JC — tooling must be Yes before save. Default false. */
 export async function getProductionMaintainJobcardToolingRequired() {
   try {
     const raw = await getAppConfigValue(PRODUCTION_APP_CONFIG_KEYS.MAINTAIN_JOBCARD_TOOLING_REQUIRED);
@@ -178,10 +174,37 @@ export async function getProductionMaintainJobcardToolingRequired() {
   }
 }
 
-/**
- * ±% band for Job Card Board Complete vs JC plan qty (produced from prod_entry).
- * Enforced only when prod_entry rows exist for that JC/process. Default 1.
- */
+/** Maintain JC — Finish Process required with Prime. Default true. */
+export async function getProductionMaintainJobcardFinishValidation() {
+  try {
+    const raw = await getAppConfigValue(PRODUCTION_APP_CONFIG_KEYS.MAINTAIN_JOBCARD_FINISH_VALIDATION);
+    if (raw == null || String(raw).trim() === "") return true;
+    return String(raw).trim().toLowerCase() === "true";
+  } catch {
+    return true;
+  }
+}
+
+/** JC Complete ↔ PE qty gate. Default false until Production Entry is ready. */
+export async function getProductionCompleteQtyGateEnabled() {
+  try {
+    const raw = await getAppConfigValue(PRODUCTION_APP_CONFIG_KEYS.COMPLETE_QTY_GATE_ENABLED);
+    return String(raw ?? "").trim().toLowerCase() === "true";
+  } catch {
+    return false;
+  }
+}
+
+/** PE lock Total Production when I4 fills. Default false. */
+export async function getProductionPeLockI4Qty() {
+  try {
+    return String((await getAppConfigValue(PRODUCTION_APP_CONFIG_KEYS.PE_LOCK_I4_QTY)) ?? "").toLowerCase() === "true";
+  } catch {
+    return false;
+  }
+}
+
+/** JC Complete — ±% of plan qty when prod_entry exists (only if gate enabled). Default 1. */
 export async function getProductionCompleteQtyTolerancePct() {
   try {
     const raw = await getAppConfigValue(PRODUCTION_APP_CONFIG_KEYS.COMPLETE_QTY_TOLERANCE_PCT);

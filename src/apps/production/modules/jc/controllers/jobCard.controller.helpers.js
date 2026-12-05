@@ -2,12 +2,15 @@
  * Maintain Job Card — helpers (map / validate / build plan / prepare update).
  */
 import { auditUserName } from "../../../../core/lib/utils/auth/approval.js";
+import { assertSplitEditAuthorize } from "../../../../core/lib/utils/auth/permissionDays.js";
 import { getImsMapsSafe, canonicalCode } from "../../../../ims/lib/utils/erp-api/lookup/imsLookup.js";
 import { calcJobCardProductionTime } from "../jobCardProductionTime.js";
 import { JOB_CARD_STATUSES, findAllJobCards, findPrimeProcess, loadQtyItemsByShortageIds } from "../models/jobCard.model.js";
 import { loadProcessPlanMapsByJobCards } from "../../plan/models/plan.model.js";
 import { statusMapFromPicks, stripPlanStatuses } from "../processPlanStatus.js";
-import { isProductionScopeRow } from "../../shortage/utils/primeItemShortage.js";
+import { attachRmRequiredAvailable, attachRmWireFromPrimeProcess, isProductionScopeRow } from "../../shortage/utils/primeItemShortage.js";
+import { attachMachineLiveLoad } from "../services/machineLiveLoad.service.js";
+import { SHORTAGE_STATUS } from "../../../../ims/modules/shortage/shortageStatus.js";
 import { issueQtyKg, seriesKey, statusCodeFromLabel, statusLabelFromCode } from "../jobCard.config.js";
 
 export function httpError(statusCode, message) {
@@ -30,6 +33,27 @@ export const idList = (ids) => ids.map((id) => `#${id}`).join(", ");
 
 export function isSuperAdminUser(req) {
   return String(req.user?.type || "").toLowerCase().trim() === "super_admin";
+}
+
+/**
+ * Maintain JC machine Status (incl. Complete) is Super Admin only.
+ * SA override writes status directly (skips PE qty gate) but still requires
+ * previous stage Complete before Stage N → Complete.
+ * Non-SA may only send pending (create default); anything else → 403.
+ */
+export function assertSuperAdminStatusOverrides(req, statusOverrides) {
+  if (!(statusOverrides instanceof Map) || !statusOverrides.size) return;
+  let needsSa = false;
+  for (const st of statusOverrides.values()) {
+    if (String(st || "").toLowerCase() !== "pending") {
+      needsSa = true;
+      break;
+    }
+  }
+  if (!needsSa) return;
+  if (!isSuperAdminUser(req)) {
+    throw httpError(403, "Only Super Admin can set process/machine status (including Complete).");
+  }
 }
 
 export function parseJobcardnoOverride(req) {
@@ -61,11 +85,11 @@ function itemGweight(itemMap, itemdcode) {
 export function enrichJobCardDrawerRow(row, itemMap) {
   const info = (dcode) => itemMap.get(canonicalCode(dcode)) || {};
   const primeGweight = itemGweight(itemMap, row.itemdcode);
-  let totalQty = 0;
+  let shortageTotal = 0;
   const items = (row.items || []).map((it) => {
     const gweight = itemGweight(itemMap, it.itemdcode);
     const qty = Number(it.qty) || 0;
-    totalQty += qty;
+    shortageTotal += qty;
     return {
       ...it,
       item_code: it.item_code || info(it.itemdcode).item_code || String(it.itemdcode),
@@ -74,13 +98,17 @@ export function enrichJobCardDrawerRow(row, itemMap) {
       weight_kg: issueQtyKg(gweight, qty),
     };
   });
-  const total_weight_kg = issueQtyKg(primeGweight, totalQty);
+  // RM Required follows job-card plan qty when set; item chips stay shortage-wise.
+  const planqty = Number(row.planqty);
+  const planQty = Number.isFinite(planqty) && planqty > 0 ? planqty : shortageTotal;
+  const total_weight_kg = issueQtyKg(primeGweight, planQty);
   return {
     ...row,
     items,
     gweight: primeGweight,
     total_weight_kg,
     weight_missing: total_weight_kg == null,
+    shortage_qty: Number.isFinite(Number(row.shortage_qty)) ? Number(row.shortage_qty) : shortageTotal,
   };
 }
 
@@ -96,6 +124,10 @@ export async function toCardRows(cards = []) {
     const pjc = String(c.pjobcardno || "").trim();
     // Rebuilt from prod_plan (not stored on prod_jc).
     const process_plan = planByJc.get(pjc) || [];
+    // Prefer planqty when set (editable JC qty); keep shortage sum for reference.
+    const planqtyNum = Number(c.planqty);
+    const shortageQty = Number(qty) || 0;
+    const displayQty = Number.isFinite(planqtyNum) && planqtyNum > 0 ? planqtyNum : shortageQty;
     return {
       ...c,
       process_plan,
@@ -109,8 +141,15 @@ export async function toCardRows(cards = []) {
       prime_item_dcode: itemdcode,
       prime_item_code: info(itemdcode).item_code || String(itemdcode),
       prime_item_desc: info(itemdcode).item_desc || null,
-      qty,
-      items: items.map((it) => ({ ...it, item_code: info(it.itemdcode).item_code || String(it.itemdcode) })),
+      qty: displayQty,
+      planqty: Number.isFinite(planqtyNum) ? planqtyNum : shortageQty,
+      shortage_qty: shortageQty,
+      gweight: itemGweight(itemMap, itemdcode),
+      items: items.map((it) => ({
+        ...it,
+        item_code: info(it.itemdcode).item_code || String(it.itemdcode),
+        gweight: itemGweight(itemMap, it.itemdcode),
+      })),
       jcseriescode: Number(c.jcseriescode) || 30,
       series_key: seriesKey(c.jcseriescode),
       status_code: Number(c.status_code) || statusCodeFromLabel(c.status),
@@ -131,7 +170,7 @@ export function assertUsable(ids, rows, usedIds) {
   const missing = ids.filter((id) => !isProductionScopeRow(byId.get(id)));
   if (missing.length) throw httpError(400, `Shortage entry not found: ${idList(missing)}.`);
 
-  const notApproved = rows.filter((r) => r.is_accepted !== true).map((r) => r.id);
+  const notApproved = rows.filter((r) => Number(r.status) !== SHORTAGE_STATUS.ACCEPTED).map((r) => r.id);
   if (notApproved.length) {
     throw httpError(
       400,
@@ -283,6 +322,10 @@ export function remarkMapFromBody(raw) {
 
 export async function loadRegisterList(approvedFilter) {
   let data = await toCardRows(await findAllJobCards({ approved: approvedFilter }));
+  for (const row of data) row.prime_key = row.prime_item_dcode ?? row.itemdcode;
+  await attachRmWireFromPrimeProcess(data, { wireList: false });
+  await attachRmRequiredAvailable(data);
+  await attachMachineLiveLoad(data);
   if (approvedFilter === true) data = await attachEstShifts(data);
   return data;
 }
@@ -341,6 +384,7 @@ export async function loadRegisterPickerList(approvedFilter) {
           itemdcode: id,
           item_code: String(meta.item_code || id).trim(),
           item_desc: String(meta.item_desc || "").trim() || null,
+          gweight: itemGweight(itemMap, id),
           ...extra,
         });
       };
@@ -350,9 +394,28 @@ export async function loadRegisterPickerList(approvedFilter) {
         pushItem(id, { is_prime: id === itemdcode });
       }
       for (const it of joined.get(c.docno)?.items || []) pushItem(it.itemdcode, { qty: it.qty });
-      return { pjobcardno, itemdcode, item_code, item_desc, items };
+      return {
+        pjobcardno,
+        itemdcode,
+        item_code,
+        item_desc,
+        gweight: itemGweight(itemMap, itemdcode),
+        items,
+      };
     })
     .filter(Boolean);
+}
+
+/** First save of an unnumbered job card. Add covers the fields. Authorize covers approval. */
+function assertJobCardAdd(req, { business = false, approving = false } = {}) {
+  if (isSuperAdminUser(req)) return null;
+  if (business && !req?.permission?.can_add) {
+    return { status: 403, message: "Add permission required." };
+  }
+  if (approving && !req?.permission?.can_authorize) {
+    return { status: 403, message: "Authorize permission required." };
+  }
+  return null;
 }
 
 /** POST /jc/update — parse body → JC fields + nextPlan (prod_plan) + statusOverrides. */
@@ -400,8 +463,8 @@ export async function prepareJobCardUpdate(req, existing) {
 
   if (req.body.planqty !== undefined && req.body.planqty !== null && req.body.planqty !== "") {
     const pq = Number(req.body.planqty);
-    if (!Number.isFinite(pq) || pq < 0) {
-      return { error: { status: 400, message: "planqty must be a valid number." } };
+    if (!Number.isFinite(pq) || pq <= 0) {
+      return { error: { status: 400, message: "planqty must be a number greater than 0." } };
     }
     if (pq !== Number(existing.planqty)) {
       fields.planqty = pq;
@@ -417,6 +480,7 @@ export async function prepareJobCardUpdate(req, existing) {
   if (req.body.process_plan !== undefined) {
     const built = stripPlanStatuses(buildProcessPlan(await findPrimeProcess(existing.itemdcode), req.body.process_plan));
     statusOverrides = statusMapFromPicks(req.body.process_plan);
+    assertSuperAdminStatusOverrides(req, statusOverrides);
     nextPlan = built;
 
     if (planKey(built) !== planKey(existingPlan)) {
@@ -442,6 +506,20 @@ export async function prepareJobCardUpdate(req, existing) {
     if (built.length) await assertMaintainJobcardToolingIfRequired(existing);
   }
 
+  const planAfter = nextPlan !== undefined ? nextPlan : existingPlan;
+  const planChanged = nextPlan !== undefined && planKey(nextPlan) !== planKey(existingPlan);
+  const business = hasBusinessChanges || softOpsChange || planqtyChanged || planChanged || statusOverrides.size;
+  const canAuthorize = isSuperAdminUser(req) || Boolean(req.permission?.can_authorize);
+  const approving =
+    (req.body.approved === true && existing.approved !== true) ||
+    (req.body.approved == null && planAfter.length > 0 && existing.approved !== true && canAuthorize);
+  // No job card number yet = first save (Add). A numbered card is Edit.
+  const assigned = Number(existing.jobcardno) > 0 || Boolean(String(existing.pjobcardno || "").trim());
+  const denied = assigned
+    ? assertSplitEditAuthorize(req, { business, approving })
+    : assertJobCardAdd(req, { business, approving });
+  if (denied) return { error: denied };
+
   if (req.body.approved === true && existing.approved !== true) {
     fields.approved = true;
     fields.approved_by = userName;
@@ -450,10 +528,7 @@ export async function prepareJobCardUpdate(req, existing) {
     fields.approved = false;
     fields.approved_by = null;
     fields.approved_at = null;
-  }
-
-  const planAfter = nextPlan !== undefined ? nextPlan : existingPlan;
-  if (req.body.approved == null && planAfter.length && existing.approved !== true) {
+  } else if (approving) {
     fields.approved = true;
     fields.approved_by = userName;
     fields.approved_at = new Date();

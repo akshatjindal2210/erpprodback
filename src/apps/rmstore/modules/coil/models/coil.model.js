@@ -1061,7 +1061,13 @@ export const findCoils = async (options = {}) => {
     values.push(String(filters.item_code).trim());
     conditions.push(`UPPER(trim(m.item_code)) = UPPER(trim($${i++}))`);
   }
-  if (filters.item_dcode != null && filters.item_dcode !== "") {
+  if (Array.isArray(filters.item_dcode_list) && filters.item_dcode_list.length) {
+    const list = [...new Set(filters.item_dcode_list.map(Number).filter((n) => Number.isFinite(n) && n > 0))];
+    if (list.length) {
+      values.push(list);
+      conditions.push(`m.item_dcode = ANY($${i++}::int[])`);
+    }
+  } else if (filters.item_dcode != null && filters.item_dcode !== "") {
     values.push(Number(filters.item_dcode));
     conditions.push(`m.item_dcode = $${i++}`);
   }
@@ -1229,36 +1235,44 @@ export async function findMacnamesForCoilUids(coilNoUids = []) {
   return map;
 }
 
-/** Box Finder: JC → unique heat + vendor (coil_uid for Print). */
+/**
+ * Box Finder RM — approved IPR consume for this JC → unique MRN / heat / vendor (+ Print).
+ * Not from Store Out.
+ */
 export async function findHeatVendorsByPjobcardno(pjobcardno) {
   const jc = String(pjobcardno || "").replace(/^JC[\s\-]*/i, "").trim().toUpperCase();
   if (!jc) return [];
 
-  const rows = await dbQuery(
-    `SELECT TRIM(s.coil_no_uid) AS coil_no_uid,
-            COALESCE(NULLIF(TRIM(m.heat_no), ''), NULLIF(TRIM(m.coil_no), ''), '—') AS heat_no,
-            COALESCE(NULLIF(TRIM(m.acc_name), ''), '—') AS vendor
-     FROM ${OUT_ENTRY} o
-     JOIN ${T.OUT_ENTRY_SCANNED_COIL} s ON s.out_uid = o.out_uid AND TRIM(COALESCE(s.coil_no_uid, '')) <> ''
-     LEFT JOIN ${TABLE} c ON c.coil_no_uid = s.coil_no_uid
-     LEFT JOIN ${T.MRN} m ON m.uid = c.mrn_uid
-     WHERE o.is_deleted = false AND o.approved = true
-       AND LOWER(COALESCE(o.entry_type, 'store_out')) = 'job_card'
-       AND UPPER(TRIM(o.pjobcardno)) IN ($1, $2, $3, $4)
-     ORDER BY o.out_uid DESC
-     LIMIT 100`,
-    [jc, `JC${jc}`, `JC-${jc}`, `JC ${jc}`]
+  return dbQuery(
+    `SELECT DISTINCT ON (t.mrn_uid, t.heat_no, t.vendor)
+       t.coil_no_uid,
+       t.mrn_uid,
+       t.heat_no,
+       t.vendor
+     FROM (
+       SELECT
+         TRIM(line->>'coil_no_uid') AS coil_no_uid,
+         TRIM(c.mrn_uid) AS mrn_uid,
+         COALESCE(NULLIF(TRIM(m.heat_no), ''), NULLIF(TRIM(m.coil_no), ''), '—') AS heat_no,
+         COALESCE(NULLIF(TRIM(m.acc_name), ''), '—') AS vendor,
+         ipr.ipr_uid
+       FROM ${IPR_TABLE} ipr
+       CROSS JOIN LATERAL jsonb_array_elements(
+         CASE WHEN jsonb_typeof(ipr.coils) = 'array' THEN ipr.coils ELSE '[]'::jsonb END
+       ) AS line
+       JOIN ${TABLE} c
+         ON LOWER(TRIM(c.coil_no_uid)) = LOWER(TRIM(line->>'coil_no_uid'))
+        AND NULLIF(TRIM(c.mrn_uid), '') IS NOT NULL
+       LEFT JOIN ${T.MRN} m ON m.uid = c.mrn_uid
+       WHERE ipr.is_deleted = false
+         AND COALESCE(ipr.approved, false) = true
+         AND ipr.type = 'consume'
+         AND NULLIF(TRIM(line->>'coil_no_uid'), '') IS NOT NULL
+         AND UPPER(REGEXP_REPLACE(TRIM(COALESCE(line->>'pjobcardno', '')), '^JC[[:space:]\\-]*', '', 'i')) = $1
+     ) t
+     ORDER BY t.mrn_uid, t.heat_no, t.vendor, t.ipr_uid DESC`,
+    [jc]
   );
-
-  const seen = new Set();
-  return (rows || []).reduce((out, r) => {
-    const key = `${r.heat_no}|${r.vendor}`.toUpperCase();
-    if (!seen.has(key) && out.length < 30) {
-      seen.add(key);
-      out.push(r);
-    }
-    return out;
-  }, []);
 }
 
 /** Machine by job-card no — Register IPR when coil join has JC but empty macname. */

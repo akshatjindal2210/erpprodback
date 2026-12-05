@@ -3,7 +3,7 @@
  *
  * Tables:
  *   • PAST duration / multi-JC same day → prod_plan_log (+ prod_plan)
- *     action · ts · min · plandoc · seq · mpdocno · note · oaction · approve
+ *     action · ts · plandoc · mpdocno (min = Extend/Activity Log only — not past paint)
  *     mpdocno → prod_plan_mp (operator + shift + ss/se clocks)
  *   • Calendar cells / operators → prod_plan_mp (+ prod_plan_mp_log for MP register)
  *   • FUTURE remain → FIFO on open queue (Planning / Running / Hold)
@@ -367,8 +367,9 @@ export function hoursPaintedBySession(session, cells = [], shiftList = []) {
 }
 
 /**
- * prod_plan_log Start → Hold/Complete sessions (open Start runs to `now`).
- * mp_date / mp_shift from mpdocno → prod_plan_mp.
+ * prod_plan_log Start → Hold/Complete sessions from timestamps only.
+ * Open Start (no Hold/Complete yet) runs to `now`. Hold→next Start gap is never a session.
+ * Stored log.min is ignored here (Extend / Activity Log only).
  */
 export function buildPlanRunSessions(events = [], now = new Date()) {
   const nowDt = now instanceof Date ? now : new Date(now);
@@ -381,19 +382,20 @@ export function buildPlanRunSessions(events = [], now = new Date()) {
     const jc = String(e?.pjobcardno || "").trim();
     const mac = Number(e?.maccode);
     const action = String(e?.action || "").toLowerCase();
+    /** Null / invalid ts → skip (no crash). */
     if (!(plandoc > 0) || !Number.isFinite(at) || !jc || !(mac > 0)) continue;
     if (action !== "start" && action !== "hold" && action !== "complete") continue;
-    const min = e?.min != null && Number(e.min) > 0 ? Number(e.min) : null;
     const mpDate = e?.mp_date ? String(e.mp_date).slice(0, 10) : null;
     const mpShift = Number(e?.mp_shift) > 0 ? Number(e.mp_shift) : null;
     if (!byPlan.has(plandoc)) byPlan.set(plandoc, []);
-    byPlan.get(plandoc).push({ action, at, jc, mac, plandoc, min, mpDate, mpShift });
+    byPlan.get(plandoc).push({ action, at, jc, mac, plandoc, mpDate, mpShift });
   }
 
   const sessions = [];
   const close = (open, endAt, endEv = null) => {
-    /** Real end ts — no +1 min pad (ledger/Done use actual minutes). */
-    const a1 = Math.max(open.a0, Number(endAt) || open.a0);
+    const endMs = Number(endAt);
+    /** Invalid end → zero-length (filtered by a1 > a0 callers). */
+    const a1 = Number.isFinite(endMs) ? Math.max(open.a0, endMs) : open.a0;
     const durationMin = Math.round(((a1 - open.a0) / 60000) * 100) / 100;
     sessions.push({
       mac: open.mac,
@@ -433,7 +435,7 @@ export function buildPlanRunSessions(events = [], now = new Date()) {
         open = null;
       }
     }
-    if (open) close(open, nowMs, { mpDate: ymd(nowDt), mpShift: null, min: null });
+    if (open) close(open, nowMs, { mpDate: ymd(nowDt), mpShift: null });
   }
   return sessions;
 }

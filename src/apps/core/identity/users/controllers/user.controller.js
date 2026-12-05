@@ -477,6 +477,11 @@ export const updateUser = async (req, res) => {
 
     let permissionsChanged = Boolean(attributeInput);
 
+    // Specials (e.g. IMS inventory_out) live on the user row — must push live session too.
+    if (Object.prototype.hasOwnProperty.call(fields, "special_permissions")) {
+      permissionsChanged = true;
+    }
+
     if (permissions && typeof permissions === "object" && !Array.isArray(permissions)) {
       const permRows = await normalizePermissionsForSave(permissions);
       const meta = { created_by: auditUserName(req), updated_by: auditUserName(req) };

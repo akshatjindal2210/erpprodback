@@ -1,14 +1,13 @@
 import { auditUserName } from "../../../../core/lib/utils/auth/approval.js";
 import { logActivity } from "../../../../core/lib/utils/activity/logActivity.js";
 import { extractListParams } from "../../../../core/lib/utils/query/queryHelper.js";
-import { assignBin, assignBinLocation, batchBinManage, binManageReportBins, binManageReportSummary, getBinManage, listBinManage, listBinManagePending, relieveBin, scanBin, softDeleteBinManage, transferBin, updateBinManage } from "../models/binManage.model.js";
+import { assignBin, assignBinLocation, batchBinManage, binManageReportBins, binManageReportSummary, getBinManage, hardDeleteBinManage, listBinManage, listBinManagePending, relieveBin, scanBin, transferBin, updateBinManage } from "../models/binManage.model.js";
 
 const ENTITY = "production_bin_manage";
 
 const send = (res, err) => res.status(err.statusCode || 500).json({ success: false, message: err.message || "Error" });
 
-const log = (req, action, entity_id, details, record = null) =>
-  logActivity(req, { action, entity: ENTITY, entity_id: String(entity_id), details, record }).catch(() => {});
+const log = (req, action, entity_id, details, record = null) => logActivity(req, { action, entity: ENTITY, entity_id: String(entity_id), details, record }).catch(() => {});
 
 export async function pending(req, res) {
   try {
@@ -41,6 +40,7 @@ export async function reportBins(req, res) {
       page: params.page,
       limit: params.limit,
       pool,
+      pjobcardno: req.body?.filters?.pjobcardno ?? req.body?.pjobcardno ?? null,
       search: params.search || req.body?.search || null,
     });
     return res.json({ success: true, ...data });
@@ -163,9 +163,9 @@ export async function update(req, res) {
 export async function remove(req, res) {
   try {
     const actor = auditUserName(req);
-    const out = await softDeleteBinManage({ id: req.body?.id, actor });
+    const out = await hardDeleteBinManage({ id: req.body?.id, actor });
     log(req, "delete", out.id, { id: out.id });
-    return res.json({ success: true, data: out, toast_type: "success", message: "Register row deleted." });
+    return res.json({ success: true, data: out, toast_type: "success", message: "Register entry deleted." });
   } catch (err) {
     return send(res, err);
   }

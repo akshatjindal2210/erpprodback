@@ -1,12 +1,12 @@
 import {
-  PROCESS_TYPE, PROCESS_TYPE_KEY, findPlans, loadStages, findPrimeIdsByItems, planRmByPrimeItems,
-  savePrime, deletePrime, saveFg, deleteFg, setPlanApproval,
+  PROCESS_TYPE, PROCESS_TYPE_KEY, findPlans, listMasterRows, getEngRow, loadStages, findPrimeIdsByItems, planRmByPrimeItems, savePrime, deletePrime, saveFg, deleteFg, setPlanApproval,
 } from "../models/itemProcess.model.js";
 import { rmItemMap, labelStageRm } from "../../../../rmstore/modules/production/utils/erpItems.js";
 import { getImsMapsSafe, canonicalCode } from "../../../../ims/lib/utils/erp-api/lookup/imsLookup.js";
 import { logActivity } from "../../../../core/lib/utils/activity/logActivity.js";
 import { extractListParams } from "../../../../core/lib/utils/query/queryHelper.js";
 import { auditUserName, normalizeApprovedInput } from "../../../../core/lib/utils/auth/approval.js";
+import { assertSplitEditAuthorize } from "../../../../core/lib/utils/auth/permissionDays.js";
 
 const send = (res, err) => res.status(err.statusCode || 500).json({ success: false, message: err.message });
 
@@ -14,36 +14,53 @@ async function toViews(rows, type) {
   if (!rows.length) return [];
   const [{ itemMap }, rmMap] = await Promise.all([getImsMapsSafe(), rmItemMap()]);
   const item = (dcode) => itemMap.get(canonicalCode(dcode)) || {};
-  const primeItems = rows.map((r) =>
-    type === PROCESS_TYPE.PRIME ? Number(r.item_dcode) : Number(item(r.item_dcode).primitemdcode) || Number(r.item_dcode)
-  );
-  const [primeIdByItem, rmMapByPrime] = await Promise.all([
+  const primeItems = rows.map((r) => type === PROCESS_TYPE.PRIME ? Number(r.item_dcode) : Number(item(r.item_dcode).primitemdcode) || Number(r.item_dcode));
+  const rowDcodes = [...new Set(rows.map((r) => Number(r.item_dcode)).filter((d) => d > 0))];
+  const primeDcodes = [...new Set(primeItems.filter((d) => d > 0))];
+
+  const [primeIdByItem, rmMapByPrime, primeStageMap, fgStageMap] = await Promise.all([
     findPrimeIdsByItems(primeItems, { approvedOnly: false }),
     planRmByPrimeItems(primeItems, rmMap, { storeFallback: true }),
+    loadStages(type === PROCESS_TYPE.PRIME ? rowDcodes : primeDcodes, PROCESS_TYPE.PRIME),
+    type === PROCESS_TYPE.FG ? loadStages(rowDcodes, PROCESS_TYPE.FG) : Promise.resolve(new Map()),
   ]);
-  const primeIdOf = (r, i) => (type === PROCESS_TYPE.PRIME ? r.id : primeIdByItem.get(primeItems[i])) || null;
-  const stageMap = await loadStages(rows.flatMap((r, i) => [r.id, primeIdOf(r, i)]));
-  const plan = async (id) => {
-    const p = id && stageMap.get(Number(id));
-    return p?.stages.length ? { id: Number(id), ...p, stages: await labelStageRm(p.stages, rmMap) } : null;
+
+  const plan = async (itemDcode, kind) => {
+    const d = Number(itemDcode);
+    if (!(d > 0)) return null;
+    const p = (kind === PROCESS_TYPE.PRIME ? primeStageMap : fgStageMap).get(d);
+    return p?.stages?.length ? { id: d, ...p, stages: await labelStageRm(p.stages, rmMap) } : null;
   };
 
   return Promise.all(
     rows.map(async (r, i) => {
       const primeItem = primeItems[i];
-      const primeId = primeIdOf(r, i);
+      const primeId = type === PROCESS_TYPE.PRIME ? Number(r.item_dcode) : primeIdByItem.get(primeItem) || null;
+      const rm_items = (rmMapByPrime.get(primeItem) || []).map((rm) => {
+        const live = rmMap.get(canonicalCode(rm.rm_item_dcode));
+        return {
+          rm_item_dcode: Number(rm.rm_item_dcode) || null,
+          rm_item_code: live?.item_code || rm.rm_item_code || "",
+          rm_item_desc: live?.item_desc ?? rm.rm_item_desc ?? null,
+        };
+      });
+      const rmCodes = rm_items.map((x) => x.rm_item_code).filter((v) => String(v || "").trim());
+      const rmDescs = rm_items.map((x) => x.rm_item_desc).filter((v) => v != null && String(v).trim());
+      const rowId = r.id != null && Number(r.id) > 0 ? Number(r.id) : null;
       return {
-        id: r.id ? Number(r.id) : null,
+        id: rowId,
         type: PROCESS_TYPE_KEY[type],
         item_dcode: Number(r.item_dcode),
         item_code: item(r.item_dcode).item_code || null,
         item_desc: item(r.item_dcode).item_desc || null,
         prime_item_code: item(primeItem).item_code || null,
         prime_item_desc: item(primeItem).item_desc || null,
-        rm_items: rmMapByPrime.get(primeItem) || [],
+        rm_items,
+        rm_item_code: rmCodes.join(", ") || "",
+        rm_item_desc: rmDescs.join(", ") || "",
         process: r.process || null,
-        prime_process: await plan(primeId),
-        fg_process: type === PROCESS_TYPE.FG && r.id ? await plan(r.id) : null,
+        prime_process: await plan(primeId, PROCESS_TYPE.PRIME),
+        fg_process: type === PROCESS_TYPE.FG && rowId ? await plan(rowId, PROCESS_TYPE.FG) : null,
         is_approved: r.is_approved === true,
         approved_by_name: r.approved_by || null,
         approved_at: r.approved_at || null,
@@ -56,7 +73,6 @@ async function toViews(rows, type) {
   );
 }
 
-/** One controller set per type — Prime and Finish Process Master routes. */
 function itemProcessController(type) {
   const isPrime = type === PROCESS_TYPE.PRIME;
   const entity = isPrime ? "eng_prime_item_master" : "eng_finish_process_master";
@@ -69,7 +85,7 @@ function itemProcessController(type) {
       const params = extractListParams(req.body || {});
       const page = Math.max(1, Number(params.page) || 1);
       const limit = Math.max(1, Number(params.limit) || 100);
-      const data = await toViews(await findPlans({ type }), type);
+      const data = await toViews(await listMasterRows(type), type);
       const start = (page - 1) * limit;
       return res.json({ success: true, data: data.slice(start, start + limit), total: data.length, page, limit });
     } catch (err) {
@@ -77,17 +93,34 @@ function itemProcessController(type) {
     }
   };
 
-  /**
-   * `{ id }` → that row. `{ item_dcode }` → the item's row (form picked an item).
-   * No row yet → draft (id null) with prime RM (+ FG locked prime block).
-   */
   const get = async (req, res) => {
     try {
       const { id, item_dcode } = req.body || {};
       if (!id && !item_dcode) return res.status(400).json({ success: false, message: "id or item_dcode is required." });
       let [row] = await findPlans(id ? { type, id } : { type, item_dcode });
-      if (!row && id) return res.status(404).json({ success: false, message: `${label} not found.` });
-      if (!row) row = { id: null, item_dcode: Number(item_dcode), process: null };
+      if (!row) {
+        const d = Number(id || item_dcode);
+        const eng = await getEngRow(d);
+        if (eng && isPrime) {
+          row = {
+            id: Number(eng.item_dcode),
+            item_dcode: Number(eng.item_dcode),
+            process: null,
+            rm_items: eng.rm_items,
+            is_approved: eng.is_approved === true,
+            approved_by: eng.approved_by,
+            approved_at: eng.approved_at,
+            created_by: eng.created_by,
+            created_at: eng.created_at,
+            updated_by: eng.updated_by,
+            updated_at: eng.updated_at,
+          };
+        } else if (id) {
+          return res.status(404).json({ success: false, message: `${label} not found.` });
+        } else {
+          row = { id: null, item_dcode: d, process: null };
+        }
+      }
       const [data] = await toViews([row], type);
       return res.json({ success: true, data });
     } catch (err) {
@@ -97,6 +130,10 @@ function itemProcessController(type) {
 
   const save = (allowUpdate) => async (req, res) => {
     try {
+      if (allowUpdate) {
+        const denied = assertSplitEditAuthorize(req, { business: true });
+        if (denied) return res.status(denied.status).json({ success: false, message: denied.message });
+      }
       const { item_dcode } = req.body || {};
       const processJson = req.body?.process;
       const planId = Number(req.body?.id);
@@ -109,7 +146,11 @@ function itemProcessController(type) {
         if (!(Number.isFinite(planId) && planId > 0)) {
           return res.status(400).json({ success: false, message: "id is required to update." });
         }
-        const [existing] = await findPlans({ type, id: planId });
+        let [existing] = await findPlans({ type, id: planId });
+        if (!existing && isPrime) {
+          const eng = await getEngRow(planId);
+          if (eng) existing = { item_dcode: Number(eng.item_dcode) };
+        }
         if (!existing) return res.status(404).json({ success: false, message: `${label} not found.` });
         if (item_dcode != null && Number(item_dcode) !== Number(existing.item_dcode)) {
           return res.status(400).json({ success: false, message: "Item cannot be changed on edit." });

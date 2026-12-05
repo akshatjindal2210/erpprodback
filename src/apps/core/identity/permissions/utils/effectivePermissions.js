@@ -17,6 +17,40 @@ function mergeDays(aAllowed, aDays, bAllowed, bDays) {
 }
 
 /**
+ * OR flags across different modules (plan Sequence / Manpower / Table share one API).
+ * 0 edit/view days = unlimited, so unlimited wins over a number.
+ */
+export function orPermissionRows(rows = []) {
+  const list = (Array.isArray(rows) ? rows : []).filter(Boolean);
+  const out = {
+    can_view: false,
+    can_view_days: 0,
+    can_add: false,
+    can_edit: false,
+    can_edit_days: 0,
+    can_delete: false,
+    can_authorize: false,
+    module_name: list[0]?.module_name || null,
+    module_id: list[0]?.module_id ?? null,
+  };
+  for (const row of list) {
+    const prevView = out.can_view;
+    const prevViewDays = out.can_view_days;
+    const prevEdit = out.can_edit;
+    const prevEditDays = out.can_edit_days;
+    out.can_view = prevView || !!row.can_view;
+    out.can_add = out.can_add || !!row.can_add;
+    out.can_edit = prevEdit || !!row.can_edit;
+    out.can_delete = out.can_delete || !!row.can_delete;
+    out.can_authorize = out.can_authorize || !!row.can_authorize;
+    out.can_view_days = mergeDays(prevView, prevViewDays, !!row.can_view, Number(row.can_view_days) || 0);
+    out.can_edit_days = mergeDays(prevEdit, prevEditDays, !!row.can_edit, Number(row.can_edit_days) || 0);
+    if (!out.module_name && row.module_name) out.module_name = row.module_name;
+  }
+  return out;
+}
+
+/**
  * Merge permission row lists by module_id (OR for flags; max/unlimited for days).
  * @param {...Array<object>} lists
  * @returns {Array<object>}

@@ -5,7 +5,6 @@ import { primeProcess } from "../../item-process/controllers/itemProcess.control
 import { getProductionItemsViews, getRmItemsViews } from "../../../../rmstore/modules/production/controllers/productionErpHelpers.controller.js";
 import { helperAccess } from "../../../../rmstore/lib/config/views/helperViews.js";
 
-/** Prime Process Master — eng_item_process type 1 (prime). No Item RM (rmstore) link. */
 const router = Router();
 const M = "eng_prime_item_master";
 

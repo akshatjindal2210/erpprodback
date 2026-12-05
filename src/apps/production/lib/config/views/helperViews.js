@@ -51,12 +51,14 @@ function fieldsForLocations(mod, act) {
  *
  * page module              | allowed actions
  * -------------------------|---------------------------
- * production_planning      | view, edit   (Job Card Board / Calendar)
+ * production_sequence|manpower|table | view, edit
  * production_job_card      | view, add, edit, authorize  (Maintain JC, if called via helper)
  * production_entry         | view, add, edit, authorize  (Production Entry form)
  */
 const JOB_CARD_HELPER = {
-  production_planning: [VIEW, "edit"],
+  production_sequence: [VIEW, "edit"],
+  production_manpower: [VIEW, "edit"],
+  production_table: [VIEW, "edit"],
   production_job_card: PICKER,
   production_entry: PICKER,
   production_bin_manage: PICKER,

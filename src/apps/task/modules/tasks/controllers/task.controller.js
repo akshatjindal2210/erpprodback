@@ -46,6 +46,14 @@ function canManageTask(reqUser, task) {
   return Number(reqUser.id) === Number(task.assigned_by_id ?? task.assigned_by);
 }
 
+function canEditTask(reqUser, task) {
+  if (String(reqUser?.type || "").toLowerCase() === "super_admin") return true;
+  if (task.task_type === "self") {
+    return Number(reqUser.id) === Number(task.created_by_id ?? task.created_by);
+  }
+  return Number(reqUser.id) === Number(task.assigned_by_id ?? task.assigned_by);
+}
+
 // GET All TASK
 export async function getTasks(req, res) {
   try {
@@ -540,13 +548,13 @@ export async function updateTask(req, res) {
     const currentTask = await Task.getById(id);
     if (!currentTask) return res.status(404).json({ success: false, message: "Task not found" });
 
-    if (!canManageTask(req.user, currentTask)) {
+    if (!canEditTask(req.user, currentTask)) {
       const msg = currentTask.task_type === "self" ? "Only the task owner or Super Admin can edit this task" : "Only the assigner or Super Admin can edit this task";      return res.status(403).json({ success: false, message: msg });
     }
 
     const categoryIdNum = category_id ? Number(category_id) : (currentTask.category_id ? Number(currentTask.category_id) : null);
 
-    const canEditAssignment = isTaskStaffFullAccess(req.user) || Number(user_id) === Number(currentTask.assigned_by_id);
+    const canEditAssignment = String(req.user?.type || "").toLowerCase() === "super_admin" || Number(user_id) === Number(currentTask.assigned_by_id);
 
     const hasChanged = (newVal, oldVal) => {
       if (newVal === undefined || newVal === null) return false;
@@ -585,7 +593,7 @@ export async function updateTask(req, res) {
       }
 
       if (assigned_by && Number(assigned_by) !== Number(currentTask.assigned_by_id)) {
-        if (isTaskStaffFullAccess(req.user) || Number(user_id) === Number(currentTask.assigned_by_id)) {
+        if (String(req.user?.type || "").toLowerCase() === "super_admin" || Number(user_id) === Number(currentTask.assigned_by_id)) {
           await Task.updateAssignedBy(id, assigned_by);
           await Task.updateL1AssignedBy(id, assigned_by);
           const newAbUser = await Task.getUserById(assigned_by);
@@ -714,7 +722,7 @@ export async function updateTask(req, res) {
     // Rating edit only after completion (assigned tasks, Super Admin / Admin)
     if (
       rating !== undefined &&
-      isTaskStaffFullAccess(req.user) &&
+      String(req.user?.type || "").toLowerCase() === "super_admin" &&
       currentTask.task_type !== "self" &&
       currentTask.status === "completed"
     ) {

@@ -27,6 +27,7 @@ const PICKER = [VIEW, ...FORM]; // list + form modes
  * eng_finish_process_master| view, add, edit, authorize
  * production_entry         | view, add, edit, authorize  (Production Entry form)
  * production_bin_manage    | view, add, edit, authorize  (Bin Assign: stage from process)
+ * production_sequence|manpower|table | view…  (Planning sub-pages)
  */
 const PROCESS_MASTER_HELPER = {
   eng_machine_master: PICKER,
@@ -36,6 +37,9 @@ const PROCESS_MASTER_HELPER = {
   production_entry: PICKER,
   production_bin_manage: PICKER,
   production_location_master: PICKER,
+  production_sequence: PICKER,
+  production_manpower: PICKER,
+  production_table: PICKER,
 };
 
 /**
@@ -47,7 +51,7 @@ const PROCESS_MASTER_HELPER = {
  * eng_prime_item_master    | view, add, edit, authorize
  * eng_finish_process_master| view, add, edit, authorize
  * production_job_card      | view, add, edit, authorize  (Maintain JC)
- * production_planning      | view, edit                  (Job Card Board / Calendar)
+ * production_*             | view, edit                  (Sequence / Manpower / Table)
  * production_entry         | view, add, edit, authorize  (Production Entry form)
  * production_bin_manage    | view, add, edit, authorize  (Bin Assign: machine scan)
  */
@@ -55,7 +59,9 @@ const MACHINE_MASTER_HELPER = {
   eng_prime_item_master: PICKER,
   eng_finish_process_master: PICKER,
   production_job_card: PICKER,
-  production_planning: PICKER,
+  production_sequence: PICKER,
+  production_manpower: PICKER,
+  production_table: PICKER,
   production_entry: PICKER,
   production_bin_manage: PICKER,
 };

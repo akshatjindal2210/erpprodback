@@ -5,6 +5,7 @@ import { getCrudModuleConfig } from "../../../../core/lib/config/crud/crudModule
 import { extractListParams, sanitizeFilters } from "../../../../core/lib/utils/query/queryHelper.js";
 import { sanitizeSearch } from "../../../../core/lib/utils/helper/helper.js";
 import { applyApprovalWorkflow, auditUserName, normalizeApprovedInput, applyApprovalUpdateFields, prepareUpdateByRules } from "../../../../core/lib/utils/auth/approval.js";
+import { assertSplitEditAuthorize } from "../../../../core/lib/utils/auth/permissionDays.js";
 import { parsePositiveIntId } from "../../../../core/lib/utils/query/parseId.js";
 import { toEngMachinePublicUploadPath } from "../../../../ims/lib/middleware/upload.js";
 import { mapMulterFilesWithRemarks, syncAttachmentList } from "../../../../../lib/documents/index.js";
@@ -108,6 +109,18 @@ function mergeAttachments(existing = [], uploaded = [], removeIds = []) {
   return [...kept, ...uploaded];
 }
 
+/** True when the posted attribute ids match the machine. Names mean a real change. */
+function sameAttributeIds(existingAttrs, input) {
+  if (input === undefined) return true;
+  if (!input || (input.names || []).length) return false;
+  const next = [...(input.ids || [])].map(Number).filter((n) => n > 0).sort((a, b) => a - b);
+  const prev = (Array.isArray(existingAttrs) ? existingAttrs : [])
+    .map((a) => Number(a?.id))
+    .filter((n) => n > 0)
+    .sort((a, b) => a - b);
+  return next.length === prev.length && next.every((id, i) => id === prev[i]);
+}
+
 /** FormData may send attributes as JSON string. `undefined` = omit; `null` = invalid. */
 function parseAttributesBody(raw) {
   if (raw === undefined) return undefined;
@@ -202,6 +215,7 @@ export const listMachineViews = async (req, res) => {
       macname: r.macname,
       macno: r.macno,
       macproccode: r.macproccode,
+      process_name: r.process_name || null,
       cavity: r.cavity ?? null,
       maccycletime: r.maccycletime ?? null,
       industry_4_0: r.industry_4_0 != null ? String(r.industry_4_0).trim() : "",
@@ -270,6 +284,10 @@ export const createMachine = async (req, res) => {
     if (!macproccode) return res.status(400).json({ success: false, message: "process required" });
 
     await assertApprovedProcess(macproccode);
+    if (normalizedApproved === true) {
+      const denied = assertSplitEditAuthorize(req, { approving: true });
+      if (denied) return res.status(denied.status).json({ success: false, message: denied.message });
+    }
     const dup = await duplicateMessage({ macname, macno });
     if (dup) return res.status(409).json({ success: false, message: dup });
 
@@ -356,7 +374,7 @@ export const updateMachine = async (req, res) => {
     const existing = await findMachine({ maccode });
     if (!existing) return res.status(404).json({ success: false, message: "Not found" });
 
-    if (req.user.type !== "super_admin" && req.permission && req.permission.can_edit_days > 0) {
+    if (req.user.type !== "super_admin" && req.permission?.can_edit && req.permission.can_edit_days > 0) {
       const createdAt = new Date(existing.created_at);
       const diffDays = Math.ceil(Math.abs(Date.now() - createdAt) / (1000 * 60 * 60 * 24));
       if (diffDays > req.permission.can_edit_days) {
@@ -421,7 +439,7 @@ export const updateMachine = async (req, res) => {
     const uploaded = mapUploadedFiles(req);
     const nextAttachments = mergeAttachments(existing.attachments, uploaded, removeIds);
     const hasAttachmentChanges = removeIds.length > 0 || uploaded.length > 0;
-    const hasAttrUpdate = attributeInput !== undefined;
+    const hasAttrUpdate = attributeInput !== undefined && !sameAttributeIds(existing.attributes, attributeInput);
     const hasBusinessChanges = fieldChanges || hasAttachmentChanges || hasAttrUpdate;
 
     if (!hasBusinessChanges && normalizedApproved === undefined) {
@@ -446,6 +464,12 @@ export const updateMachine = async (req, res) => {
       macno: same(fields.macno, existing.macno) ? undefined : fields.macno,
     }, maccode);
     if (dup) return res.status(409).json({ success: false, message: dup });
+
+    const denied = assertSplitEditAuthorize(req, {
+      business: hasBusinessChanges,
+      approving: normalizedApproved === true,
+    });
+    if (denied) return res.status(denied.status).json({ success: false, message: denied.message });
 
     applyApprovalUpdateFields({
       req,

@@ -1,0 +1,6216 @@
+1,15929,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [21,19]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [32,38,28]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7044,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [3,45,46,42,2,44]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60,59,57]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,16561,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [4]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [52]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7103,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 5,
+           ""machines"": [48,64,49]
+          },
+         {
+           ""process"": 1,
+           ""machines"": [2]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60,53,59]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,19505,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [21]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [29,30]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,274,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [17]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [25]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,16955,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [20,21]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,784,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [47]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [56]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,18971,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [19]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [30,9]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,11164,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [22,21]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [30,29,37,9,31,26]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,18830,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [20]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [33,34,35]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,19767,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [19]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [30]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,12111,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,3]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60,52]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,19593,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [19]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [29]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,19594,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [18]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [28]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,11168,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [17]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [25,26]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,119,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [2,42]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,18719,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,12091,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [46]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [55]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7546,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [46]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,12163,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 5,
+           ""machines"": [49]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,18430,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [16]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [27]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,20397,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [3,45]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [52]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,20255,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [21]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [32]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,15073,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [47]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [57,56,65,60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,16058,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [47]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [54,56,57,53,59]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,6585,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [47]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [56,54,57,53]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,734,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [62,47]
+          },
+         {
+           ""process"": 5,
+           ""machines"": [48]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [56,57,54,52]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,14102,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [62,47]
+          },
+         {
+           ""process"": 5,
+           ""machines"": [48]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [56,57,54,53]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,563,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [62]
+          },
+         {
+           ""process"": 5,
+           ""machines"": [48]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [56,54,57]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,17834,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [62]
+          },
+         {
+           ""process"": 5,
+           ""machines"": [48]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [56,54,53]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,17911,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [47]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [56,57]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1476,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [42,2]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59,53,60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1479,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [42,2]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59,53,60,54]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,12126,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [42,2]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59,60,53,57]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,67,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [2,42]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59,53,60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,17336,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [3,45]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59,53,57]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,16797,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [42,2]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59,53,60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,423,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [42,2]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60,53,59]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1478,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [42,2]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,66,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [2,42]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59,60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,654,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [42,2]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1045,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [42,2]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,513,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [43]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,16023,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [3,45]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7381,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [46]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59,53,60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,14773,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [46]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7380,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [46]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59,60,53,52,56]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,18220,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [46]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,13001,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [19]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [34,35,33,32]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,19577,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [21]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [36]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,15592,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [21]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [36,34]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,419,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [21]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [36,34,35,33]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,20235,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [20,18]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [35]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,20212,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [20,18]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [33,34,35]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,19409,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [20,18]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [33,35,34,38]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,19152,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [20,18]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [35,34]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,18124,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [20,18]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [33,35,34]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,316,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [20,18]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [34,35,33,29]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,15189,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [20,18]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [33,34,35,31,36,25,32,28,30]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,573,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [20,18]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [35,33,34,28,36,10]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,383,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [20,18]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [34,35,33,36,27,28]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,422,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [21]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [40]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,268,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [20,18]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [35,34,33,10,36,26,31]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,18312,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [20,18]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,1146,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [20,18]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,1145,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [20,18]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [36,37]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,19964,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [23]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,18289,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [21]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [31,30,34]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,15047,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 5,
+           ""machines"": [49]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [57,55]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,18458,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [21]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,1422,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [21,19]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,18288,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [20]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,536,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [19]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [29,30]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,48,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [18,20]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [30,28,38,29,31]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,5,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [16,17]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [27,26,25]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,535,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [16,17]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [27,26,28]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,572,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [16,17]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [27,26,25,29]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,34,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [16,17]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [26,25,29]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,19783,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [19]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [30]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,150,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [19]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [30,29,31]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,17567,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 5,
+           ""machines"": [64]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60,59,53,55]
+            },
+         {
+           ""process"": 4,
+           ""machines"": [34]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7070,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [3,45]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59,60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,18267,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [42,2]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1223,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [62,47]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,14634,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [2,42]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [53,60,59]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,17747,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,3]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60,59]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7140,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 5,
+           ""machines"": [64]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60,59,57]
+            },
+         {
+           ""process"": 4,
+           ""machines"": [33]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1203,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 5,
+           ""machines"": [64,48]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59,60,53,57]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1226,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 5,
+           ""machines"": [64]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60,59]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,17115,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [47]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,14199,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [47]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,17468,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [47]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,17932,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [47]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,17933,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [47]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,18921,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 5,
+           ""machines"": [64]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [53,56]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,19660,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [21]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,19659,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [21]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,15597,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [43,47]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59,60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,20290,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [43,47]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,527,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 5,
+           ""machines"": [64]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,532,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [62,47]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,19661,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [3,45]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,530,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [62,43]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,529,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [62,43]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,18431,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [3,45]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,18412,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 5,
+           ""machines"": [49]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,18691,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [4]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,17271,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [2,42]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [53,59,60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,531,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 5,
+           ""machines"": [64]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [56,54,59]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,16033,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 5,
+           ""machines"": [64]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,16037,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 5,
+           ""machines"": [64]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,15961,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 5,
+           ""machines"": [64]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60,53]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,15960,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 5,
+           ""machines"": [64]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,14983,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,3]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,14984,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,3]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60,52,59]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7369,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [4,45,3]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [52,60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,16501,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [4]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [52]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7421,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [3,45]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60,59]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,516,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [47]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [57,56,60]
+            },
+         {
+           ""process"": 4,
+           ""machines"": [37]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7210,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [3,45]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [52,60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7047,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [62]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [56,53]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7339,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [2,42]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [53,60,59]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7338,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [2,42]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [53,60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7123,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [2,42]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [53,59]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1152,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [2,42]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [53,60,59]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7337,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [2,42]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [53,59,60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,570,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [2,42]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [53,59,60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1502,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [2,42]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59,53,60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7043,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,3]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59,60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,16117,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,3]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59,53]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,16209,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,3]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59,60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7121,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [4]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [52]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7050,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [4]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [52,60,55]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1506,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [62]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [55,57]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,14920,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [3,45]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,16015,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [4]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [52]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1559,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [3,45]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [52,60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,15518,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [3,45]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60,53]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7169,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [3,45]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1574,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [4,45,3]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [52,60]
+            },
+         {
+           ""process"": 4,
+           ""machines"": [32]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,14716,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [3,4]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,12087,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,62]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1271,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,3]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60,58]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1542,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [4]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [52]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7072,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [4]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [52,53]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7073,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [4]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [52]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7371,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [3,45]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60,52]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,14838,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [2,42]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60,53,59]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1151,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [2,42]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [53,59]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,6502,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [2,42]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [53,60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,16029,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [2,42]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,14625,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [2,42]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59,60,53]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,6507,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [2,42]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [53,59]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1192,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,3]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59,53,60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1140,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,3]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [52,60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1280,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,3]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [52]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,18723,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,3]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,7383,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,3]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59,60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,18722,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,3]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,16027,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,3]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,1141,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,3]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60,52,58]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,915,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,3]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60,52,53,59]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1442,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,3]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60,52,53]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1147,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,3]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [52,60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1329,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [3,45]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60,59,52]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7049,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,3]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59,60,53,52]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7054,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,3]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60,59]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7053,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,3]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59,60,53,52]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,16651,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,3]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [52]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7118,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,3]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7507,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,3]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [52,60,53]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,17819,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [4]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [52]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,18103,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [4]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [52]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1534,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [3,45]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60,59]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7457,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [3,45]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59,60,53,52]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,12145,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [3,45]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59,53,60,54]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,17818,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [4]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [52]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7201,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [18,20]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [28]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7335,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [18,20]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [28,25]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7038,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [17,16]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [26,25,28]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1263,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [16,17]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [25,26]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,20236,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [23]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [40]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1093,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [24]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [37,38]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7286,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [19]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [29,31,38]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7317,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [22,21]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [29,30,31]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7463,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [19]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [29,31,30]
+            },
+         {
+           ""process"": 7,
+           ""machines"": [56,59]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7204,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [19]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [29,31,30,28]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7206,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [21,22]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [30,29,31,37]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7065,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [2,42]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [53,60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7209,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [2,42]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60,59]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7062,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,3]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60,53,59]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7068,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,3]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60,59,53]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,17258,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [24]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [37]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1278,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [16,17]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [25,26]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,36,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [16,17]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [25,26,27]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1277,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [16,17]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [25,26]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,161,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [16]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [25]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,17711,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [21]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [37]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,70,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [19]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [29,31,30,28]
+            },
+         {
+           ""process"": 7,
+           ""machines"": [56]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,404,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [19]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [29]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,18529,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 5,
+           ""machines"": [48,64]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,18528,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 5,
+           ""machines"": [48,64]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,18527,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 5,
+           ""machines"": [48,64]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,7036,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 5,
+           ""machines"": [48,64]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [53,56]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,18524,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 5,
+           ""machines"": [48,64]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,18523,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 5,
+           ""machines"": [48,64]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,17784,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 5,
+           ""machines"": [48,64]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,16031,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 5,
+           ""machines"": [48,64]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,14949,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 5,
+           ""machines"": [48,64]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59,60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,18522,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 5,
+           ""machines"": [48,64]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,17830,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 5,
+           ""machines"": [48,64]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [56,59]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,17976,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 5,
+           ""machines"": [48,64]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60,53,59]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,16035,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 5,
+           ""machines"": [48,64]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,7459,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [3,45]
+          },
+         {
+           ""process"": 5,
+           ""machines"": [48,64]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59,60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,12181,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [18,19]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [28,30,38]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,6504,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [18,19]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [28,38,9,29]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7268,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [18,19]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [28]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,435,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [18,19]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [28,30]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7000,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [18,19]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [28]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,519,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [17,16]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [25,26]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,449,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [19]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [28]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,15652,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [18,19]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [28,26,27]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1558,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [18,20]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [26,25,27,28]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1074,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [17,16]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [26,25]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,38,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [17,16]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [25,26]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7033,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [17,16]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [25,26]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1427,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [23]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [40,37,25,35]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,11155,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [24]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [37,40]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,8460,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [24]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [37,40]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,663,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [24]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [37]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,402,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [24]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [37,25]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7041,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [21]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [37,29,9,38,27,30]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7032,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [22,21]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [29,31]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,140,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [22,21]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [29,30,31,9,37]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,441,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [22,21]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [29,30,31]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1115,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [22,21]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [29,31,30,9]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,19383,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [22,21]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [29]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7273,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [22,21]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [37,9,29,31]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7307,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [22,19]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [29,30,31,9]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,8459,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [22,19]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [29,30]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,414,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [22,19]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [29,30,31]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,20011,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [22,19]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [29]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,593,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [22,19]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [29,30,31,9]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,17454,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [22]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [29,30]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,45,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [22,19]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [29,30,31]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,425,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [19]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [29,30,31]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,20321,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [21]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [29]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,415,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [18]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [28,27,31]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,742,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [18]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [28]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,6573,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [19]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [29,30,31,28,27]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,416,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [17,16]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [26,25]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,14353,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [62,47]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [57]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,650,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [62,47]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,7,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [44,2]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [28]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,19400,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [46]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [60,53]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,15862,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,46]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59,60,53]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,15833,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [18,20]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [38]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1441,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [18,20]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [38,32,35]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,587,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [18,20]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [32,38,37]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,493,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [18,20]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [32,38,35]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1098,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [16,17]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [38,32,29,37,30,31]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,19557,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [16,17]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [38]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,1440,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [16,17]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [38,37,36]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,11193,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [16,17]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [38,33,37]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,8482,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [21]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,8481,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [21,19]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [32,31]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,12105,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [21,19]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 4,
+           ""machines"": [32]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,17999,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [3,45,41]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59,60,53]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,18000,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [3,45,41]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59,60]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"
+1,7352,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 3,
+           ""machines"": [19]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,18717,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,3,41]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,18721,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,3,41]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,16025,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [45,3,41]
+          }
+       ]
+     }  
+    ],
+  ""connecting"": 449
+}"
+1,7045,"{
+  ""type"": ""prime"",
+  ""stages"": [
+    {
+       ""stage"": 1,
+       ""processes"": [
+         {
+           ""process"": 1,
+           ""machines"": [3,45,46,42]
+          }
+       ]
+     }
+     ,{
+         ""stage"": 2,
+         ""processes"": [
+         {
+           ""process"": 7,
+           ""machines"": [59,60,53,52]
+            }
+         ]
+      }  
+    ],
+  ""connecting"": 449
+}"

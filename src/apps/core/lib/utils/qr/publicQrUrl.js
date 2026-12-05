@@ -84,3 +84,10 @@ export async function resolveTrayQrPayload(row = {}) {
     code || id
   );
 }
+
+/** Production ROOT CARD (plan shift sticker) → `?root_card=…` (public URL) or plain uid. */
+export async function resolveRootCardQrPayload(row = {}) {
+  const uid = String(row?.root_card || row?.uid || row?.mp_uid || "").trim();
+  if (!uid) return "";
+  return withPublicBase({ root_card: uid }, uid);
+}

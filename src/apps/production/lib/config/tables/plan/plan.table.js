@@ -1,38 +1,16 @@
 import dbQuery from "../../../../../../config/db/db.js";
 import { PRODUCTION_TABLES as T, ENGINEERING_TABLES as E } from "../../../../../../config/db/dbTables.js";
-import { ensureColumns, ensureIndexes, patchCol, renameColumnIfExists } from "../../../../../../config/db/ensureDbColumns.js";
+import { ensureColumns, ensureIndexes, patchCol } from "../../../../../../config/db/ensureDbColumns.js";
 
-/** prod_plan — process+machine on a JC. audit datec/userc · datee/usere · datea/usera */
-
-/** Legacy prod_job_card_plan / long names → current short schema. Safe on every boot. */
-export async function patchProdPlanColumns(query = dbQuery) {
-  await renameColumnIfExists(query, T.PLAN, "queue_seq", "seq");
-  await renameColumnIfExists(query, T.PLAN, "rm_itemdcode", "rmitemdcode");
-  await renameColumnIfExists(query, T.PLAN, "rm_qty", "rmqty");
-  await renameColumnIfExists(query, T.PLAN, "stage_no", "stageno");
-  await renameColumnIfExists(query, T.PLAN, "created_at", "datec");
-  await renameColumnIfExists(query, T.PLAN, "created_by", "userc");
-  await renameColumnIfExists(query, T.PLAN, "updated_at", "datee");
-  await renameColumnIfExists(query, T.PLAN, "updated_by", "usere");
-
-  await ensureColumns(query, T.PLAN, [
-    patchCol("seq", "NUMERIC"),
-    patchCol("rmitemdcode", "INTEGER"),
-    patchCol("rmqty", "NUMERIC"),
-    patchCol("stageno", "INTEGER"),
-    patchCol("setupmin", "INTEGER"),
-    patchCol("runmin", "INTEGER"),
-    patchCol("actstart", "TIMESTAMPTZ"),
-    patchCol("actend", "TIMESTAMPTZ"),
-    patchCol("datec", "TIMESTAMPTZ DEFAULT NOW()"),
-    patchCol("userc", "VARCHAR(100)"),
-    patchCol("datee", "TIMESTAMPTZ"),
-    patchCol("usere", "VARCHAR(100)"),
-    patchCol("datea", "TIMESTAMPTZ"),
-    patchCol("usera", "VARCHAR(100)"),
-  ]);
-}
-
+/**
+ * prod_plan — final short schema (CREATE only).
+ * Live underscore / long-name cleanup → migrations/v5.2.10/prodPlanShortColumns.js
+ * Idle create/authorize audit drop → migrations/v5.2.10/prodPlanDropIdleAudit.js
+ *
+ * rmitemdcode · rmqty · seq · actstart · actend
+ * audit kept: usere/datee (Board edits). No userc/datec/usera/datea.
+ * API still aliases snake keys in plan.model.js (rm_itemdcode, queue_seq, …).
+ */
 export async function createProdPlanTable() {
   await dbQuery(`
     CREATE TABLE IF NOT EXISTS ${T.PLAN} (
@@ -49,20 +27,29 @@ export async function createProdPlanTable() {
       runmin        INTEGER,
       actstart      TIMESTAMPTZ,
       actend        TIMESTAMPTZ,
-      datea         TIMESTAMPTZ,
-      usera         VARCHAR(100),
-      datec         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      userc         VARCHAR(100),
       datee         TIMESTAMPTZ,
       usere         VARCHAR(100)
     )
   `);
 
-  await patchProdPlanColumns(dbQuery);
+  await ensureColumns(dbQuery, T.PLAN, [
+    patchCol("stageno", "INTEGER"),
+    patchCol("rmitemdcode", "INTEGER"),
+    patchCol("rmqty", "NUMERIC"),
+    patchCol("seq", "NUMERIC"),
+    patchCol("setupmin", "INTEGER"),
+    patchCol("runmin", "INTEGER"),
+    patchCol("actstart", "TIMESTAMPTZ"),
+    patchCol("actend", "TIMESTAMPTZ"),
+    patchCol("datee", "TIMESTAMPTZ"),
+    patchCol("usere", "VARCHAR(100)"),
+  ]);
 
   await ensureIndexes(dbQuery, [
     `CREATE UNIQUE INDEX IF NOT EXISTS prod_plan_uq ON ${T.PLAN} (pjobcardno, proccode, COALESCE(maccode, 0))`,
     `CREATE INDEX IF NOT EXISTS prod_plan_pjc_idx ON ${T.PLAN} (pjobcardno)`,
     `CREATE INDEX IF NOT EXISTS prod_plan_mac_seq_idx ON ${T.PLAN} (maccode, seq)`,
+    // M/C live load: open lines by machine (status stored lowercase)
+    `CREATE INDEX IF NOT EXISTS prod_plan_mac_status_idx ON ${T.PLAN} (maccode, status)`,
   ]);
 }

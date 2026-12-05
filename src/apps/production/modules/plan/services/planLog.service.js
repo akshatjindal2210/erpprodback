@@ -1,8 +1,9 @@
 /**
  * prod_plan_log service — write + Done minutes.
  *
- * API time fields = minutes only (done_min / setup_min / run_min). FE shows hours.
- * Past duration = Start→Hold/Complete on manpower cells (ts · min · mpdocno).
+ * Past / Consume / calendar total = Start→Hold/Complete timestamps ∩ MP windows
+ * (stored min never used there). Stored min = Extend ledger + Activity Log only.
+ * API time fields = minutes (done_min / setup_min / run_min); FE shows hours.
  */
 import dbQuery from "../../../../../config/db/db.js";
 import { PRODUCTION_TABLES as T } from "../../../../../config/db/dbTables.js";
@@ -17,9 +18,19 @@ function numOrNull(v) {
   return Number.isFinite(n) ? n : null;
 }
 
-/** Ledger / consume: minutes are source of truth (2 dp) — same as prod_plan_log.min. */
+/** Round minutes to 2 dp (done_min / Extend ledger / Activity Log). */
 function roundMin(m) {
   return Math.round(Math.max(0, Number(m) || 0) * 100) / 100;
+}
+
+/** Session hours: MP paint, else wall-clock (no MP / no overlap → avoid 0). Never uses stored min. */
+function sessionHoursWithWallFallback(session, cells, shifts) {
+  const painted = hoursPaintedBySession(session, cells || [], shifts);
+  if (painted > 0) return painted;
+  const a0 = Number(session?.a0);
+  const a1 = Number(session?.a1);
+  if (!(Number.isFinite(a0) && Number.isFinite(a1) && a1 > a0)) return 0;
+  return (a1 - a0) / 3600000;
 }
 
 /** Minutes → hours (2 dp). Never round hours first then ×60 (that turns 10m into 12m). */
@@ -236,16 +247,13 @@ async function enrichRegisterSessionMinutes(rows = []) {
     cellsByMac.get(mac).push({ date: r.d, shift: r.s, ss: r.ss, se: r.se });
   }
 
-  /** plandoc → closed sessions with painted min (fallback = Start→end wall if no MP slice). */
+  /** plandoc → closed sessions with painted min (MP clip, else wall). */
   const paintedByPlan = new Map();
   for (const s of sessions) {
     const id = Number(s.plandoc);
     if (!(id > 0)) continue;
-    const hours = hoursPaintedBySession(s, cellsByMac.get(Number(s.mac)) || [], shifts);
-    let paintedMin = hours > 0 ? roundMin(hours * 60) : 0;
-    if (!(paintedMin > 0) && Number(s.a1) > Number(s.a0)) {
-      paintedMin = roundMin((Number(s.a1) - Number(s.a0)) / 60000);
-    }
+    const hours = sessionHoursWithWallFallback(s, cellsByMac.get(Number(s.mac)) || [], shifts);
+    const paintedMin = roundMin(hours * 60);
     if (!paintedByPlan.has(id)) paintedByPlan.set(id, []);
     paintedByPlan.get(id).push({ a1: Number(s.a1), paintedMin });
   }
@@ -340,7 +348,8 @@ export async function attachLogDoneMinutes(rows = [], atTs = new Date()) {
   for (const row of list) {
     let hours = 0;
     for (const s of byPlan.get(Number(row.docno)) || []) {
-      hours += hoursPaintedBySession(s, cellsByMac.get(Number(s.mac)) || [], shifts);
+      /** Timestamps ∩ MP; wall-clock if MP/shift missing — never stored log.min. */
+      hours += sessionHoursWithWallFallback(s, cellsByMac.get(Number(s.mac)) || [], shifts);
     }
     /** Minutes first (DB shape); hours derived — never 1-dp hour then ×60. */
     const doneMin = roundMin(hours * 60);
@@ -477,7 +486,8 @@ export async function patchPlanLog(docno, patch = {}) {
   let approved = null;
   if (patch.approved !== undefined) approved = patch.approved;
 
-  const touchAudit = patch.approved !== undefined || patch.usera != null;
+  const clearApproved = Boolean(patch.clearApproved);
+  const touchAudit = !clearApproved && (patch.approved !== undefined || patch.usera != null);
   const usere = patch.usere != null ? String(patch.usere).trim().slice(0, 100) || null : null;
   const usera = patch.usera != null ? String(patch.usera).trim().slice(0, 100) || null : null;
 
@@ -490,6 +500,7 @@ export async function patchPlanLog(docno, patch = {}) {
     usere,
     touchAudit,
     usera,
+    clearApproved,
   });
 
   if (!row) return null;

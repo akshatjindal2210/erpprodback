@@ -135,7 +135,7 @@ export async function hikvisionFetchImageBinary(imageUrl) {
   const timer = setTimeout(() => controller.abort(), ERP.timeoutMs);
   try {
     const payload = { requestedData: "image", filter: imageUrl };
-    console.log("[HRMS][Hikvision][Request]", JSON.stringify(payload));
+    // console.log("[HRMS][Hikvision][Request]", JSON.stringify(payload));
     const res = await fetch(HIK_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -155,11 +155,11 @@ export async function hikvisionFetchImageBinary(imageUrl) {
       const rawField = json?.data ?? json?.image ?? json?.imageBase64 ?? json?.base64 ?? "";
       const fromField = bufferFromImageField(rawField);
       if (fromField?.length) {
-        console.log("[HRMS][Hikvision][Response]", JSON.stringify({ success: json?.success, hasImage: true, mode: "json-field" }));
+        // console.log("[HRMS][Hikvision][Response]", JSON.stringify({ success: json?.success, hasImage: true, mode: "json-field" }));
         return { ok: res.ok, buffer: fromField, contentType: "image/jpeg", raw: json };
       }
     }
-    console.log("[HRMS][Hikvision][Response]", JSON.stringify({ success: res.ok, hasImage: bytes.length > 0, mode: "binary" }));
+    // console.log("[HRMS][Hikvision][Response]", JSON.stringify({ success: res.ok, hasImage: bytes.length > 0, mode: "binary" }));
     return { ok: res.ok, buffer: bytes, contentType: "image/jpeg", raw: json || { success: res.ok } };
   } finally {
     clearTimeout(timer);

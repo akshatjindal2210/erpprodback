@@ -1,20 +1,36 @@
+/**
+ * prod_entry — short cols · audit datec/userc …
+ * Business flow → services/entry.service.js
+ *
+ * rproc/nproc · opid/opname · qcid/qcname · tqty/pqty/lqty/rqty/oqty · i4qty
+ */
 import dbQuery from "../../../../../config/db/db.js";
 import { ENGINEERING_TABLES as E, PRODUCTION_TABLES as T } from "../../../../../config/db/dbTables.js";
 import { qtyFromSlotHours } from "../../jc/jobCardProductionTime.js";
 import { listActiveShiftCodes, ratesByMac } from "../../plan/models/planManpower.model.js";
+import { canonicalCode, getImsMapsSafe } from "../../../../ims/lib/utils/erp-api/lookup/imsLookup.js";
 
 const ENT = T.ENTRY;
 
 const SEL = `
-  e.docno, e.docdt, e.dept, e.jc, e.itemdcode,
-  e.shift, e.shift_start, e.shift_end,
-  e.run_proc, e.next_proc, e.operator_id, e.operator, e.qc_person_id, e.qc_person,
-  e.machine, e.cavity, e.cycle, e.target_qty, e.prd_qty, e.loose_qty, e.rej_qty, e.ok_qty,
-  e.bin, e.remark, e.is_deleted,
-  e.created_by, e.created_at, e.updated_by, e.updated_at,
-  e.approved_by, e.approved_at, e.deleted_by, e.deleted_at,
+  e.docno, e.docdt, e.dept, e.pjobcardno, e.itemdcode,
+  e.shift, e.starttime, e.endtime,
+  e.rproc, e.nproc, e.opid, e.opname, e.qcid, e.qcname,
+  e.machine, e.cavity, e.cycle,
+  e.tqty, e.pqty, e.lqty, e.rqty, e.oqty, e.i4qty,
+  e.inbin, e.outbin, e.remark,
+  e.userc, e.datec, e.usere, e.datee, e.usera, e.datea,
   m.macname AS machine_name, m.macno AS machine_no
 `;
+
+/** dbQuery or transaction client → rows array */
+function rowsOf(client) {
+  if (!client?.query) return (sql, params) => dbQuery(sql, params);
+  return async (sql, params) => {
+    const out = await client.query(sql, params);
+    return out.rows || [];
+  };
+}
 
 /** dept: 0 = Production, 1 = Job Work */
 function deptCode(v) {
@@ -34,7 +50,6 @@ function str(v) {
   return s || null;
 }
 
-/** YYYY-MM-DD from date / Date / ISO string */
 function ymd(v) {
   if (v == null || v === "") return null;
   if (v instanceof Date && !Number.isNaN(v.getTime())) {
@@ -47,10 +62,8 @@ function ymd(v) {
   return /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : null;
 }
 
-/** TIMESTAMP `YYYY-MM-DD HH:MM:SS` from datetime, Date, or time + day */
 function stamp(v, day) {
   if (v == null || v === "") return null;
-
   if (v instanceof Date && !Number.isNaN(v.getTime())) {
     const dayPart = ymd(v);
     const hh = String(v.getHours()).padStart(2, "0");
@@ -58,22 +71,23 @@ function stamp(v, day) {
     const ss = String(v.getSeconds()).padStart(2, "0");
     return `${dayPart} ${hh}:${mm}:${ss}`;
   }
-
-  const s = String(v).trim().replace("T", " ");
-  if (/^\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2}/.test(s)) {
-    return s.slice(0, 19);
+  const raw = String(v).trim();
+  // ISO with offset/Z → local wall clock (avoids saving UTC hours as local).
+  if (/^\d{4}-\d{2}-\d{2}T/.test(raw) && /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw)) {
+    const d = new Date(raw);
+    if (!Number.isNaN(d.getTime())) return stamp(d, day);
   }
-
+  const s = raw.replace("T", " ");
+  const wall = s.match(/^(\d{4}-\d{2}-\d{2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  if (wall) {
+    return `${wall[1]} ${wall[2].padStart(2, "0")}:${wall[3]}:${wall[4] || "00"}`;
+  }
   const dayPart = ymd(day);
   const m = s.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?/);
   if (!dayPart || !m) return null;
   return `${dayPart} ${m[1].padStart(2, "0")}:${m[2]}:${m[3] || "00"}`;
 }
 
-/**
- * Inclusive window: today and previous (days-1) calendar days.
- * days <= 0 → unlimited (null / true).
- */
 export function docdtDaysSql(days, alias = "e") {
   const d = Math.floor(Number(days));
   if (!(d > 0)) return null;
@@ -100,55 +114,90 @@ async function fillMachineRates(row) {
   const m = rates.get(mac) || {};
   if (row.cavity == null && m.cavity != null) row.cavity = String(m.cavity);
   if (!(n(row.cycle) > 0) && n(m.maccycletime) > 0) row.cycle = n(m.maccycletime);
-  if (!(n(row.prd_qty) > 0) && n(row.hours) > 0) {
-    row.prd_qty = qtyFromSlotHours({ cavity: row.cavity, maccycletime: row.cycle }, row.hours) || 0;
+  if (!(n(row.pqty) > 0) && n(row.hours) > 0) {
+    row.pqty = qtyFromSlotHours({ cavity: row.cavity, maccycletime: row.cycle }, row.hours) || 0;
   }
   return row;
 }
 
+/**
+ * Short DB names · accept legacy long aliases on write.
+ * Prefer request aliases (prd_qty, …) over short cols so update merge
+ * `{ ...existing, ...body }` does not keep stale pqty/rqty/oqty/lqty.
+ */
 function normalizeRow(raw = {}) {
-  const target = n(raw.target_qty) ?? 0;
-  let prd = n(raw.prd_qty) ?? 0;
-  let rej = n(raw.rej_qty) ?? 0;
+  const target = n(raw.target_qty ?? raw.tqty) ?? 0;
+  let prd = n(raw.prd_qty ?? raw.pqty) ?? 0;
+  let rej = n(raw.rej_qty ?? raw.rqty) ?? 0;
   if (target > 0 && prd > target) prd = target;
   if (rej > prd) rej = prd;
 
   const docdt = ymd(raw.docdt);
   const startDay = ymd(raw.start_dt) || docdt;
   const endDay = ymd(raw.end_dt) || startDay;
-  const okIn = n(raw.ok_qty ?? raw.qty);
+  // Always derive OK from produce − reject (ignore stale oqty on merge).
+  const ok = Math.max(0, prd - rej);
+  const loseIn = n(raw.lose_qty ?? raw.loose_qty ?? raw.lqty);
+  const lose = loseIn != null ? Math.max(0, loseIn) : Math.max(0, target - prd);
+  let i4 = n(raw.i4qty ?? raw["4oqty"] ?? raw.ind4 ?? raw.industry40 ?? raw.industry_4_0);
+  if (i4 == null || i4 < 0) i4 = 0;
+
+  const outbin = str(raw.outbin) || str(raw.bin) || null;
+  const inbin = str(raw.inbin) || null;
 
   return {
     dept: deptCode(raw.dept ?? raw.department),
-    jc: str(raw.jc),
+    pjobcardno: str(raw.pjobcardno ?? raw.jc),
     docdt,
     shift: n(raw.shift),
-    shift_start: stamp(raw.shift_start ?? raw.start_time, startDay),
-    shift_end: stamp(raw.shift_end ?? raw.end_time, endDay),
-    run_proc: n(raw.run_proc),
-    next_proc: n(raw.next_proc),
-    operator_id: str(raw.operator_id ?? raw.emp_code),
-    operator: str(raw.operator ?? raw.manpower),
-    qc_person_id: str(raw.qc_person_id),
-    qc_person: str(raw.qc_person),
+    starttime: stamp(raw.starttime ?? raw.shift_start ?? raw.start_time, startDay),
+    endtime: stamp(raw.endtime ?? raw.shift_end ?? raw.end_time, endDay),
+    rproc: n(raw.rproc ?? raw.run_proc),
+    nproc: n(raw.nproc ?? raw.next_proc),
+    opid: str(raw.opid ?? raw.operator_id ?? raw.emp_code),
+    opname: str(raw.opname ?? raw.operator ?? raw.manpower),
+    qcid: str(raw.qcid ?? raw.qc_person_id),
+    qcname: str(raw.qcname ?? raw.qc_person),
     machine: n(raw.machine),
     itemdcode: n(raw.itemdcode),
     cavity: raw.cavity != null && raw.cavity !== "" ? String(raw.cavity) : null,
     cycle: n(raw.cycle),
     hours: n(raw.hours),
-    target_qty: target,
-    prd_qty: prd,
-    loose_qty: n(raw.loose_qty) ?? Math.max(0, target - prd),
-    rej_qty: rej,
-    ok_qty: okIn != null ? okIn : Math.max(0, prd - rej),
-    bin: str(raw.bin),
+    tqty: target,
+    pqty: prd,
+    lqty: lose,
+    rqty: rej,
+    oqty: ok,
+    i4qty: i4,
+    inbin,
+    outbin,
     remark: raw.remark != null ? str(raw.remark) : null,
   };
 }
 
 function assertEntry(row) {
-  if (!row.docdt || !(row.shift >= 1) || !(row.machine > 0) || !row.jc) {
-    const err = new Error("docdt, shift, machine and jc are required.");
+  if (!row.docdt || !(row.shift >= 1) || !(row.machine > 0) || !row.pjobcardno) {
+    const err = new Error("docdt, shift, machine and pjobcardno are required.");
+    err.status = 400;
+    throw err;
+  }
+  if (row.pqty != null && !(Number(row.pqty) >= 0)) {
+    const err = new Error("Produce qty must be 0 or greater.");
+    err.status = 400;
+    throw err;
+  }
+  if (row.rqty != null && !(Number(row.rqty) >= 0)) {
+    const err = new Error("Reject qty must be 0 or greater.");
+    err.status = 400;
+    throw err;
+  }
+  if (row.starttime && !/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(String(row.starttime))) {
+    const err = new Error("Start date/time is invalid.");
+    err.status = 400;
+    throw err;
+  }
+  if (row.endtime && !/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(String(row.endtime))) {
+    const err = new Error("End date/time is invalid.");
     err.status = 400;
     throw err;
   }
@@ -158,43 +207,94 @@ function writeParams(row, user) {
   return [
     row.docdt,
     row.dept,
-    row.jc,
+    row.pjobcardno,
     row.itemdcode,
     row.shift,
-    row.shift_start,
-    row.shift_end,
-    row.run_proc,
-    row.next_proc,
-    row.operator_id,
-    row.operator,
-    row.qc_person_id,
-    row.qc_person,
+    row.starttime,
+    row.endtime,
+    row.rproc,
+    row.nproc,
+    row.opid,
+    row.opname,
+    row.qcid,
+    row.qcname,
     row.machine,
     row.cavity,
     row.cycle,
-    row.target_qty || 0,
-    row.prd_qty || 0,
-    row.loose_qty || 0,
-    row.rej_qty || 0,
-    row.ok_qty || 0,
-    row.bin,
+    row.tqty || 0,
+    row.pqty || 0,
+    row.lqty || 0,
+    row.rqty || 0,
+    row.oqty || 0,
+    row.i4qty || 0,
+    row.inbin,
+    row.outbin,
     row.remark,
     user || "system",
   ];
 }
 
+/** API: short cols + FE long aliases. */
+function withAliases(row) {
+  if (!row) return row;
+  return {
+    ...row,
+    jc: row.pjobcardno,
+    shift_start: row.starttime,
+    shift_end: row.endtime,
+    bin: row.outbin || row.inbin || null,
+    run_proc: row.rproc,
+    next_proc: row.nproc,
+    operator_id: row.opid,
+    operator: row.opname,
+    qc_person_id: row.qcid,
+    qc_person: row.qcname,
+    target_qty: row.tqty,
+    prd_qty: row.pqty,
+    lose_qty: row.lqty,
+    rej_qty: row.rqty,
+    ok_qty: row.oqty,
+    i4qty: row.i4qty,
+    industry40: row.i4qty,
+    created_by: row.userc,
+    created_at: row.datec,
+    updated_by: row.usere,
+    updated_at: row.datee,
+    approved_by: row.usera,
+    approved_at: row.datea,
+  };
+}
+
 async function withShiftName(rows) {
   const list = await listActiveShiftCodes();
   const byId = new Map((list || []).map((s) => [Number(s.id), String(s.code || "").trim()]));
-  return (rows || []).map((r) => ({
-    ...r,
-    shift_name: byId.get(Number(r.shift)) || (Number(r.shift) >= 1 ? String(r.shift) : null),
-  }));
+  return (rows || []).map((r) =>
+    withAliases({
+      ...r,
+      shift_name: byId.get(Number(r.shift)) || (Number(r.shift) >= 1 ? String(r.shift) : null),
+    })
+  );
+}
+
+/** Item master gweight (per-pc kg) — display-only for qty → kg hints. */
+async function withItemGweight(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  if (!list.length) return list;
+  try {
+    const { itemMap } = await getImsMapsSafe();
+    return list.map((r) => {
+      const w = Number(itemMap.get(canonicalCode(r.itemdcode))?.gweight);
+      const gweight = Number.isFinite(w) && w > 0 ? w : null;
+      return { ...r, gweight };
+    });
+  } catch {
+    return list.map((r) => ({ ...r, gweight: r.gweight ?? null }));
+  }
 }
 
 export async function listEntries({ from_date, to_date, permission = null } = {}) {
   const params = [];
-  const where = ["COALESCE(e.is_deleted, false) = false"];
+  const where = ["1=1"];
   const viewSql = docdtDaysSql(permission?.can_view_days, "e");
   if (viewSql) where.push(viewSql);
   if (from_date) {
@@ -213,86 +313,130 @@ export async function listEntries({ from_date, to_date, permission = null } = {}
      ORDER BY e.docdt DESC, e.shift ASC, e.docno DESC`,
     params
   );
-  return withShiftName(rows);
+  return withItemGweight(await withShiftName(rows));
 }
 
-export async function getEntry(docno) {
+export async function getEntry(docno, { client = null, forUpdate = false } = {}) {
   const id = n(docno);
   if (!(id > 0)) return null;
-  const [row] = await dbQuery(
+  const run = rowsOf(client);
+  if (forUpdate && client) {
+    const [locked] = await run(`SELECT docno FROM ${ENT} WHERE docno = $1 FOR UPDATE`, [id]);
+    if (!locked) return null;
+  }
+  const [row] = await run(
     `SELECT ${SEL}
      FROM ${ENT} e
      LEFT JOIN ${E.MACHINE_MASTER} m ON m.maccode = e.machine AND COALESCE(m.is_deleted, false) = false
-     WHERE e.docno = $1 AND COALESCE(e.is_deleted, false) = false`,
+     WHERE e.docno = $1`,
     [id]
   );
-  return row || null;
+  if (!row) return null;
+  const [enriched] = await withItemGweight([withAliases(row)]);
+  return enriched;
 }
 
-export async function createEntry(raw = {}, user = "system") {
+/**
+ * I4 qty matches Total Production → auto-approve (usera/datea).
+ * Mismatch / no I4 → leave unapproved (needs authorize later).
+ */
+function i4MatchesProduce(row) {
+  const i4 = Number(row?.i4qty);
+  const prd = Number(row?.pqty);
+  if (!(i4 > 0) || !Number.isFinite(i4) || !Number.isFinite(prd)) return false;
+  return Math.abs(i4 - prd) < 0.0001;
+}
+
+export async function createEntry(raw = {}, user = "system", { client = null } = {}) {
   const row = await fillMachineRates(normalizeRow(raw));
   assertEntry(row);
-  const [created] = await dbQuery(
+  const autoApprove = i4MatchesProduce(row);
+  const run = rowsOf(client);
+  const [created] = await run(
     `INSERT INTO ${ENT} (
-       docdt, dept, jc, itemdcode, shift, shift_start, shift_end,
-       run_proc, next_proc, operator_id, operator, qc_person_id, qc_person,
+       docdt, dept, pjobcardno, itemdcode, shift, starttime, endtime,
+       rproc, nproc, opid, opname, qcid, qcname,
        machine, cavity, cycle,
-       target_qty, prd_qty, loose_qty, rej_qty, ok_qty, bin, remark, created_by, created_at
+       tqty, pqty, lqty, rqty, oqty, i4qty, inbin, outbin, remark,
+       userc, datec, usera, datea
      ) VALUES (
        $1::date,$2::smallint,$3,$4::int,$5::smallint,$6::timestamp,$7::timestamp,
        $8::int,$9::int,$10,$11,$12,$13,
        $14::int,$15,$16::int,
-       $17,$18,$19,$20,$21,$22,$23,$24,NOW()
+       $17,$18,$19,$20,$21,$22,$23,$24,$25,
+       $26,NOW(),$27,${autoApprove ? "NOW()" : "NULL"}
      ) RETURNING docno`,
-    writeParams(row, user)
+    [...writeParams(row, user), autoApprove ? user || "system" : null]
   );
-  return getEntry(created.docno);
+  return getEntry(created.docno, { client });
 }
 
-/** In-place update — FE sends full form body. */
-export async function updateEntry(docno, raw = {}, user = null) {
-  const id = n(docno);
-  if (!(id > 0)) return null;
-  if (!(await getEntry(id))) return null;
-
-  const row = await fillMachineRates(
-    normalizeRow({
-      ...raw,
-      start_dt: raw.start_dt || raw.docdt,
-      end_dt: raw.end_dt || raw.start_dt || raw.docdt,
-    })
-  );
-  assertEntry(row);
-
-  const [updated] = await dbQuery(
-    `UPDATE ${ENT} SET
-       docdt=$2::date, dept=$3::smallint, jc=$4, itemdcode=$5::int,
-       shift=$6::smallint, shift_start=$7::timestamp, shift_end=$8::timestamp,
-       run_proc=$9::int, next_proc=$10::int,
-       operator_id=$11, operator=$12, qc_person_id=$13, qc_person=$14,
-       machine=$15::int, cavity=$16, cycle=$17::int,
-       target_qty=$18, prd_qty=$19, loose_qty=$20, rej_qty=$21, ok_qty=$22,
-       bin=$23, remark=$24, updated_by=$25, updated_at=NOW()
-     WHERE docno=$1 AND COALESCE(is_deleted, false)=false
-     RETURNING docno`,
-    [id, ...writeParams(row, user)]
-  );
-  return updated ? getEntry(updated.docno) : null;
-}
-
-export async function deleteEntry(docno, user = null) {
+/** Mark entry approved (usera/datea). */
+export async function approveEntry(docno, user = null) {
   const id = n(docno);
   if (!(id > 0)) return null;
   const [row] = await dbQuery(
     `UPDATE ${ENT}
-     SET is_deleted = true,
-         deleted_by = $2,
-         deleted_at = NOW(),
-         updated_by = $2,
-         updated_at = NOW()
-     WHERE docno = $1 AND COALESCE(is_deleted, false) = false
+     SET usera = $2, datea = NOW(), usere = $2, datee = NOW()
+     WHERE docno = $1
      RETURNING docno`,
-    [id, user]
+    [id, user || "system"]
   );
+  return row ? getEntry(row.docno) : null;
+}
+
+export async function updateEntry(docno, raw = {}, user = null, { client = null } = {}) {
+  const id = n(docno);
+  if (!(id > 0)) return null;
+  const existing = await getEntry(id, { client, forUpdate: Boolean(client) });
+  if (!existing) return null;
+
+  const fromFlow = raw.bin_flow && typeof raw.bin_flow === "object";
+  const merged = {
+    ...existing,
+    ...raw,
+    inbin: fromFlow
+      ? raw.inbin ?? null
+      : raw.inbin != null && raw.inbin !== ""
+        ? raw.inbin
+        : existing.inbin,
+    outbin: fromFlow
+      ? raw.outbin ?? null
+      : raw.outbin != null && raw.outbin !== ""
+        ? raw.outbin
+        : existing.outbin,
+    // Prefer explicit start/end days from the form; do not collapse onto docdt when provided.
+    start_dt: raw.start_dt || ymd(existing.starttime) || raw.docdt || existing.docdt,
+    end_dt: raw.end_dt || ymd(existing.endtime) || raw.start_dt || raw.docdt || existing.docdt,
+  };
+
+  const row = await fillMachineRates(normalizeRow(merged));
+  assertEntry(row);
+
+  const run = rowsOf(client);
+  const params = [id, ...writeParams(row, user)];
+  const [updated] = await run(
+    `UPDATE ${ENT} SET
+       docdt=$2::date, dept=$3::smallint, pjobcardno=$4, itemdcode=$5::int,
+       shift=$6::smallint, starttime=$7::timestamp, endtime=$8::timestamp,
+       rproc=$9::int, nproc=$10::int,
+       opid=$11, opname=$12, qcid=$13, qcname=$14,
+       machine=$15::int, cavity=$16, cycle=$17::int,
+       tqty=$18, pqty=$19, lqty=$20, rqty=$21, oqty=$22, i4qty=$23,
+       inbin=$24, outbin=$25, remark=$26, usere=$27, datee=NOW()
+     WHERE docno=$1
+     RETURNING docno`,
+    params
+  );
+  if (!updated) return null;
+  return getEntry(updated.docno, { client });
+}
+
+/** Hard-delete prod_entry row. Call after writing prod_entry_log delete. */
+export async function deleteEntry(docno, _user = null, { client = null } = {}) {
+  const id = n(docno);
+  if (!(id > 0)) return null;
+  const run = rowsOf(client);
+  const [row] = await run(`DELETE FROM ${ENT} WHERE docno = $1 RETURNING docno`, [id]);
   return row || null;
 }

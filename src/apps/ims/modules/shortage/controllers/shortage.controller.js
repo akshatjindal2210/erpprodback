@@ -1,5 +1,6 @@
 import { findShortages, findShortage, insertShortage, updateShortages, deleteShortages } from "../models/shortage.model.js";
 import { normalizeShortageMonth, SHORTAGE_BULK_IMPORT_TYPES, SHORTAGE_TYPES } from "../shortage.config.js";
+import { SHORTAGE_STATUS, SHORTAGE_STATE_SQL, appendRemark, latestRemarkText, parseRemarks, statusFromFlags, syncStatusFromApproved } from "../shortageStatus.js";
 import { logActivity } from "../../../../core/lib/utils/activity/logActivity.js";
 import { getCrudModuleConfig } from "../../../../core/lib/config/crud/crudModules.js";
 import { extractListParams, sanitizeFilters } from "../../../../core/lib/utils/query/queryHelper.js";
@@ -10,7 +11,7 @@ import { enrichRowsWithIMS, getImsMapsSafe, canonicalCode } from "../../../lib/u
 import { canCreatePackingDeviation } from "../../../lib/utils/imsSpecialPermissions.js";
 import { evaluateMonthlyPackingLimit, getItemsMonthlyPackingUsedBatch } from "../../../lib/utils/inventory/monthlyPackingLimit.js";
 import dbQuery, { withTransaction } from "../../../../../config/db/db.js";
-import { IMS_TABLES as T } from "../../../../../config/db/dbTables.js";
+import { IMS_TABLES as T, PRODUCTION_TABLES as P } from "../../../../../config/db/dbTables.js";
 
 const CFG = getCrudModuleConfig("shortage");
 const BULK_INSERT_CHUNK = 400;
@@ -44,6 +45,19 @@ function sameMonth(a, b) {
   return normalizeShortageMonth(a, null).slice(0, 7) === normalizeShortageMonth(b, null).slice(0, 7);
 }
 
+/** API presents latest remark text; numeric status always present for UI filters/badges. */
+function presentShortageRow(row) {
+  if (!row || typeof row !== "object") return row;
+  const status = row.status != null && Number.isFinite(Number(row.status))
+    ? Number(row.status)
+    : statusFromFlags(row.approved);
+  return {
+    ...row,
+    status,
+    remarks: latestRemarkText(row.remarks) || null,
+  };
+}
+
 async function enrichShortageRows(rows = []) {
   if (!Array.isArray(rows) || rows.length === 0) return rows;
   const { itemMap } = await getImsMapsSafe();
@@ -57,10 +71,31 @@ async function enrichShortageRows(rows = []) {
   return enriched.map((row, i) => {
     const saved = rows[i]?.grpname;
     const item_weight = itemMap.get(canonicalCode(row.itemdcode))?.weight ?? null;
-    return saved != null && String(saved).trim() !== ""
+    const withGroup = saved != null && String(saved).trim() !== ""
       ? { ...row, grpname: String(saved).trim(), item_weight }
       : { ...row, item_weight };
+    return presentShortageRow(withGroup);
   });
+}
+
+/** Append to remarks JSON when UI latest text changes; otherwise leave history alone. */
+function applyRemarksUpdate(data, existing, { by, status } = {}) {
+  if (data.remarks === undefined) return data;
+  const incoming = data.remarks == null ? "" : String(data.remarks).trim();
+  const prevLatest = latestRemarkText(existing?.remarks);
+  if (incoming === prevLatest) {
+    delete data.remarks;
+    return data;
+  }
+  if (!incoming && !prevLatest) {
+    data.remarks = parseRemarks(existing?.remarks);
+    return data;
+  }
+  const code = status != null
+    ? status
+    : (data.status ?? statusFromFlags(data.approved ?? existing?.approved));
+  data.remarks = appendRemark(existing?.remarks, { remark: incoming, status: code, by: by || "system" });
+  return data;
 }
 
 async function resolveShortageGroupName({ itemdcode, itemcode, fallback = null } = {}) {
@@ -211,17 +246,28 @@ async function resolveShortageGrpname(data, existing, reqBody = {}) {
 /**
  * Frontend CRUD → pending unless authorize user sets approved=true.
  * Bulk / packing auto-create → autoApprove: true (approved by default).
+ * Dual-writes numeric `status` and appends to `remarks` JSON array.
  */
 async function applyShortageApproval(data, { mode, req, existing, autoApprove = false }) {
   data.month = normalizeShortageMonth(
     data.month ?? req?.body?.month ?? req?.body?.shortage_month,
     null
   );
+  const by = auditUserName(req) || "system";
 
   if (autoApprove) {
     data.approved = true;
-    data.approved_by = auditUserName(req) || "system";
+    data.approved_by = by;
     data.approved_at = new Date();
+    syncStatusFromApproved(data, existing);
+    if (data.remarks !== undefined) {
+      const text = data.remarks == null ? "" : String(data.remarks).trim();
+      data.remarks = text
+        ? appendRemark([], { remark: text, status: data.status, by })
+        : [];
+    } else {
+      data.remarks = [];
+    }
     return data;
   }
 
@@ -236,6 +282,11 @@ async function applyShortageApproval(data, { mode, req, existing, autoApprove = 
       data.approved_by = null;
       data.approved_at = null;
     }
+    syncStatusFromApproved(data, null);
+    const text = data.remarks == null ? "" : String(data.remarks).trim();
+    data.remarks = text
+      ? appendRemark([], { remark: text, status: data.status, by })
+      : [];
     return data;
   }
 
@@ -254,7 +305,7 @@ async function applyShortageApproval(data, { mode, req, existing, autoApprove = 
     (data.type !== undefined && !sameText(data.type, existing?.type)) ||
     (data.qty !== undefined && !sameNum(data.qty, existing?.qty)) ||
     (data.month !== undefined && !sameMonth(data.month, existing?.month)) ||
-    (data.remarks !== undefined && !sameText(data.remarks, existing?.remarks));
+    (data.remarks !== undefined && !sameText(data.remarks, latestRemarkText(existing?.remarks)));
 
   applyApprovalUpdateFields({
     req,
@@ -265,7 +316,27 @@ async function applyShortageApproval(data, { mode, req, existing, autoApprove = 
     auditAsName: true,
   });
 
+  syncStatusFromApproved(data, existing);
+  applyRemarksUpdate(data, existing, { by, status: data.status });
   return data;
+}
+
+/**
+ * Item-wise list: shortage entry → its Production job card (ims_shortage.docno = prod_jc.docno).
+ * Adds job_card_no (prod_jc.pjobcardno; null while the card has no number yet).
+ */
+async function attachJobCard(rows = []) {
+  const docnos = [...new Set(rows.map((r) => Number(r.docno)).filter(Boolean))];
+  if (!docnos.length) return rows;
+  const cards = await dbQuery(
+    `SELECT docno, pjobcardno FROM ${P.JC} WHERE docno = ANY($1::int[]) AND COALESCE(is_deleted, false) = false`,
+    [docnos]
+  );
+  const byDocno = new Map(cards.map((c) => [Number(c.docno), c]));
+  return rows.map((r) => {
+    const jc = byDocno.get(Number(r.docno));
+    return jc ? { ...r, job_card_no: String(jc.pjobcardno || "").trim() || null } : r;
+  });
 }
 
 /* ─────────────────────  CRUD HTTP handlers  ───────────────────── */
@@ -286,7 +357,7 @@ export const getShortages = async (req, res) => {
       fields: CFG.listFields,
     });
 
-    const enrichedRows = await enrichShortageRows(result.data || []);
+    const enrichedRows = await attachJobCard(await enrichShortageRows(result.data || []));
     res.json({ success: true, ...result, data: enrichedRows });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -349,7 +420,6 @@ export const updateShortage = async (req, res) => {
     }
 
     const prepared = await applyShortageApproval(parsed.data, { mode: "update", req, existing });
-
     const row = await updateShortages(prepared, { id });
     if (!row) return res.status(404).json({ success: false, message: "Not found" });
 
@@ -658,14 +728,14 @@ export const bulkCreateShortages = async (req, res) => {
         let p = 1;
         for (const row of chunk) {
           values.push(
-            `($${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}::date, NULL, true, $${p++}, $${p++}, false, $${p++}, NOW())`
+            `($${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}::date, '[]'::jsonb, ${SHORTAGE_STATUS.APPROVED}, true, $${p++}, $${p++}, false, $${p++}, NOW())`
           );
           params.push(row.itemdcode, row.itemcode, row.grpname || null, type, row.qty, month, user, approvedAt, user);
         }
         await client.query(
           `
           INSERT INTO ${T.SHORTAGE}
-            (itemdcode, itemcode, grpname, type, qty, month, remarks, approved, approved_by, approved_at, is_deleted, created_by, created_at)
+            (itemdcode, itemcode, grpname, type, qty, month, remarks, status, approved, approved_by, approved_at, is_deleted, created_by, created_at)
           VALUES ${values.join(", ")}
           `,
           params
@@ -689,9 +759,23 @@ export const bulkCreateShortages = async (req, res) => {
 };
 
 /**
+ * Shortage status column (see shortageStatus.js):
+ *   0 Pending · 1 Approved · 2 Rejected · 3 Cancelled · 4 Accepted
+ * Legacy `approved` stays dual-written with status. Master Report never counts Cancelled qty.
+ *
  * POST /shortage/master-list
  * One row per itemdcode + calendar month (YYYY-MM). Type qty sums only that month.
- * When filters.approved is omitted, all statuses are included; UI master tab sends approved=true only.
+ * `filters.state` = report | pending | rejected | cancelled | accepted | action_pending.
+ * Without `state`, the old `filters.approved` filter applies (omitted → all statuses).
+ */
+const latestRemarkSql = `(CASE
+  WHEN jsonb_typeof(s.remarks) = 'array' AND jsonb_array_length(s.remarks) > 0
+    THEN NULLIF(BTRIM(s.remarks->-1->>'remark'), '')
+  ELSE NULL
+END)`;
+
+/**
+ * POST /shortage/master-list — continues below.
  */
 export const getShortageMasterList = async (req, res) => {
   try {
@@ -718,10 +802,13 @@ export const getShortageMasterList = async (req, res) => {
       values.push(type);
       where.push(`s.type = $${values.length}`);
     }
-    if (approved === true) {
-      where.push(`s.approved = true`);
+    const state = SHORTAGE_STATE_SQL[String(filters.state ?? "").trim().toLowerCase()];
+    if (state) {
+      where.push(state);
+    } else if (approved === true) {
+      where.push(`s.status IN (${SHORTAGE_STATUS.APPROVED}, ${SHORTAGE_STATUS.ACCEPTED})`);
     } else if (approved === false) {
-      where.push(`(s.approved = false OR s.approved IS NULL)`);
+      where.push(`s.status = ${SHORTAGE_STATUS.PENDING}`);
     }
     if (fromDate) {
       values.push(fromDate.slice(0, 10));
@@ -755,7 +842,10 @@ export const getShortageMasterList = async (req, res) => {
          COALESCE(SUM(CASE WHEN s.type = 'Additional' THEN COALESCE(s.qty, 0) ELSE 0 END), 0)::float AS qty_additional,
          MAX(s.created_at) AS created_at,
          (array_agg(NULLIF(TRIM(s.created_by), '') ORDER BY s.created_at DESC NULLS LAST))[1] AS created_by,
-         (array_agg(NULLIF(TRIM(s.remarks), '') ORDER BY s.created_at DESC NULLS LAST))[1] AS remarks
+         (array_agg(${latestRemarkSql} ORDER BY s.created_at DESC NULLS LAST))[1] AS remarks,
+         (array_agg(${latestRemarkSql} ORDER BY s.updated_at DESC NULLS LAST))[1] AS reject_remark,
+         (array_agg(NULLIF(TRIM(s.updated_by), '') ORDER BY s.updated_at DESC NULLS LAST))[1] AS rejected_by,
+         MAX(s.updated_at) AS rejected_at
        FROM ${T.SHORTAGE} s
        WHERE ${where.join(" AND ")}
        GROUP BY s.itemdcode, to_char(s.month, 'YYYY-MM')
@@ -795,6 +885,9 @@ export const getShortageMasterList = async (req, res) => {
           created_by: r.created_by || null,
           created_by_name: r.created_by || null,
           remarks: r.remarks || null,
+          reject_remark: r.reject_remark || null,
+          rejected_by: r.rejected_by || null,
+          rejected_at: r.rejected_at || null,
         };
       })
     ));
@@ -803,6 +896,57 @@ export const getShortageMasterList = async (req, res) => {
   } catch (err) {
     console.error("getShortageMasterList Error:", err);
     return res.status(500).json({ success: false, message: err.message || "Failed to load master shortage report." });
+  }
+};
+
+/**
+ * POST /shortage/reject  { id, remarks? }
+ *   remarks (optional) — appended to remarks JSON array (never overwrites history).
+ * IMS cancels an entry that Production rejected (Action Pending → Rejected) → status 3 Cancelled.
+ * Only an entry still in Rejected (status 2) can be cancelled here (else 409).
+ */
+export const rejectShortage = async (req, res) => {
+  try {
+    const id = parsePositiveIntId(req.body?.id);
+    if (!id) return res.status(400).json({ success: false, message: "ID required" });
+
+    const user = auditUserName(req) || "system";
+    const existing = await findShortage({ id });
+    if (!existing) return res.status(404).json({ success: false, message: "Not found" });
+    if (Number(existing.status) !== SHORTAGE_STATUS.REJECTED) {
+      return res.status(409).json({ success: false, message: "This entry is no longer Cancelled by Production. Please refresh the list." });
+    }
+
+    const remarkText = req.body?.remarks !== undefined ? String(req.body.remarks ?? "").trim() : "";
+    const nextRemarks = appendRemark(existing.remarks, {
+      remark: remarkText || latestRemarkText(existing.remarks) || "",
+      status: SHORTAGE_STATUS.CANCELLED,
+      by: user,
+    });
+
+    const [row] = await dbQuery(
+      `UPDATE ${T.SHORTAGE} s
+       SET approved = true, approved_by = $2, approved_at = NOW(),
+           status = $3, remarks = $4::jsonb
+       WHERE s.id = $1 AND s.is_deleted = false AND ${SHORTAGE_STATE_SQL.rejected}
+       RETURNING s.id, s.itemdcode, s.itemcode, s.qty, s.status, s.remarks`,
+      [id, user, SHORTAGE_STATUS.CANCELLED, JSON.stringify(nextRemarks)]
+    );
+    if (!row) {
+      return res.status(409).json({ success: false, message: "This entry is no longer Cancelled by Production. Please refresh the list." });
+    }
+
+    const presented = presentShortageRow(row);
+    await logActivity(req, {
+      action: "update",
+      entity: ENTITY,
+      entity_id: id,
+      details: { ims_reject: true, cancelled: true, status: SHORTAGE_STATUS.CANCELLED, by: user, remarks: presented.remarks },
+      record: presented,
+    });
+    return res.json({ success: true, message: "Shortage cancelled.", data: presented });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message || "Reject failed." });
   }
 };
 
