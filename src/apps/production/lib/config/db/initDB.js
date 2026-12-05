@@ -4,8 +4,8 @@ import { createProdPlanManpowerTable } from "../tables/plan/planManpower.table.j
 import { createProdPlanLogTable } from "../tables/plan/planLog.table.js";
 import { createProdPlanMpLogTable } from "../tables/plan/planMpLog.table.js";
 import { createProdEntryTable } from "../tables/entry/entry.table.js";
-import { createProdEntryLogTable } from "../tables/entry/entryLog.table.js";
 import { createProdBinTransactionTable } from "../tables/bin-transaction/bin_transaction.table.js";
+import { createProdBinTxLogTable } from "../tables/bin-transaction/bin_tx_log.table.js";
 
 export async function initProductionDB() {
   await createJobCardTable();
@@ -14,6 +14,6 @@ export async function initProductionDB() {
   await createProdPlanLogTable();
   await createProdPlanMpLogTable();
   await createProdEntryTable();
-  await createProdEntryLogTable();
   await createProdBinTransactionTable();
+  await createProdBinTxLogTable();
 }

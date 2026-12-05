@@ -140,15 +140,6 @@ export async function approveProductionEntry(req, res) {
   }
 }
 
-export async function listProductionEntryLogs(req, res) {
-  try {
-    const result = await entry.entryLogs(req.body || {}, permOf(req));
-    return res.json({ success: true, ...result });
-  } catch (err) {
-    return fail(res, err, "Unable to load production log.");
-  }
-}
-
 export async function listProductionEntries(req, res) {
   try {
     const result = await entry.list(req.body || {}, permOf(req));

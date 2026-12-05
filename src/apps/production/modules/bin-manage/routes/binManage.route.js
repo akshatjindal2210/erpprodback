@@ -11,6 +11,7 @@ const router = Router();
 const M = "production_bin_manage";
 
 router.post("/list", authenticate, accessControl(M, "view"), ctrl.list);
+router.post("/tx-log", authenticate, accessControl(M, "view"), ctrl.listTxLog);
 router.post("/pending", authenticate, accessControl(M, "view"), ctrl.pending);
 router.post("/report/summary", authenticate, accessControl(M, "view"), ctrl.reportSummary);
 router.post("/report/bins", authenticate, accessControl(M, "view"), ctrl.reportBins);

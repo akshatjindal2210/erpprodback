@@ -25,13 +25,6 @@ const ENTITY = "production_job_card";
 const MAX_IDS = 1000;
 const ERP_SAVE_FAIL = "ERP sync failed. Job card was not saved.";
 
-/*
-  Job card + ERP (gated in jobCardErp.erpSync by NODE_ENV):
-    development — local DB only (current behaviour); no live ERP HTTP.
-    production  — console mjcnew API + payload only; does not hit live ERP yet.
-  create / update / delete all call syncJobCardErp* before DB write.
-*/
-
 export const getJobCardRegister = async (req, res) => {
   try {
     const approved = parseApprovedFilter(req.body?.approved);
@@ -124,7 +117,7 @@ export const createJobCard = async (req, res) => {
     if (["running", "hold", "complete"].includes(existingStatus)) {
       return res.status(409).json({
         success: false,
-        message: `Job card ${existing.pjobcardno || existing.docno} is already ${existing.status}. Open Maintain Job Card from the new shortage stub (new qty only) — do not add onto this started card.`,
+        message: `Job card ${existing.pjobcardno || existing.docno} is already ${existing.status}. Open Maintain Job Card from the new shortage (new qty only) — do not add onto this started card.`,
         code: "JC_ALREADY_STARTED",
       });
     }
@@ -170,7 +163,6 @@ export const createJobCard = async (req, res) => {
       const hasPlan = processPlan.length > 0;
       const prevQty = Number(existing.planqty);
 
-      // --- DB: local job card no (prod_job_card) — ERP API nahi ---
       let cardRow = existing;
       if (existing.jobcardno == null && hasPlan) {
         const jobcarddt =
@@ -197,7 +189,6 @@ export const createJobCard = async (req, res) => {
       let erpSynced = false;
       const accCode = req.body?.acc_code ?? ERP_ACC_CODE;
 
-      // --- ERP mjcnew (create) — NODE_ENV gate inside syncJobCardErp* ---
       if (hasPlan && !hadPlan) {
         const ok = await syncJobCardErpAdd(erpPayload, { acc_code: accCode });
         if (!ok) throw httpError(502, ERP_SAVE_FAIL);
@@ -295,7 +286,6 @@ export const updateJobCardById = async (req, res) => {
 
       const accCode = req.body?.acc_code ?? ERP_ACC_CODE;
 
-      // --- ERP mjcnew (update) — NODE_ENV gate inside syncJobCardErp* ---
       if (hasPlanNow && !hadPlan) {
         const ok = await syncJobCardErpAdd({ ...draft, process_plan: planNow }, { acc_code: accCode });
         if (!ok) throw httpError(502, ERP_SAVE_FAIL);
@@ -377,7 +367,6 @@ export const deleteJobCardById = async (req, res) => {
     const onErp = Number(existing.jobcardno) > 0 && Number(existing.fyid) > 0;
     let erpSynced = false;
 
-    // --- ERP mjcnew (delete) — NODE_ENV gate inside syncJobCardErp* ---
     if (onErp) {
       if (!(Number(existing.itemdcode) > 0)) {
         throw httpError(400, "Job card is on ERP but itemdcode is missing — cannot delete on ERP.");

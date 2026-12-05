@@ -8,7 +8,7 @@ import { dropColumnsIfExist } from "../../../../../../config/db/ensureDbColumns.
  *
  * rproc/nproc · opid/opname · qcid/qcname · tqty/pqty/lqty/rqty/oqty · i4qty
  * audit: userc/datec · usere/datee · usera/datea
- * delete = hard DELETE (history in prod_entry_log)
+ * delete = hard DELETE (activity_logs + prod_bin_tx_log for history)
  */
 
 export async function createProdEntryTable() {

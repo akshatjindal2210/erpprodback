@@ -10,7 +10,11 @@ import { applyProdEntryLiveBins, listEntryBinLines, listEntryBinOptions, listLin
 import { hasPeCompletedJcPermission } from "../../../lib/utils/productionSpecialPermissions.js";
 import { getProductionPeLockI4Qty } from "../../../../core/configuration/models/appConfig.model.js";
 import { approveEntry, createEntry, deleteEntry, getEntry, isDocdtWithinDays, listEntries, updateEntry } from "../models/entry.model.js";
-import { buildEntryLogDetail, entryToLogSnap, insertEntryLog, listEntryLogs, ENTRY_LOG_TYPES } from "../models/entryLog.model.js";
+import {
+  buildEntryActivityDetail,
+  entryToActivitySnap,
+  ENTRY_ACTIVITY_TYPES,
+} from "../models/entryActivityDetail.js";
 
 export { verifyTrayLiveBalance };
 
@@ -326,22 +330,6 @@ export async function entryBins(body = {}) {
   return { data: await listEntryBinLines(body.docno ?? body.id) };
 }
 
-export async function entryLogs(body = {}, permission = null) {
-  return listEntryLogs({
-    filters: body.filters || {
-      fromDate: body.from_date || body.fromDate,
-      toDate: body.to_date || body.toDate,
-      entrydoc: body.entrydoc ?? body.docno ?? body.entry,
-      type: body.type,
-      pjobcardno: body.pjobcardno || body.jc,
-    },
-    search: body.search,
-    page: body.page,
-    limit: body.limit,
-    permission: permission || {},
-  });
-}
-
 export async function list(body = {}, permission = null) {
   const data = await listEntries({
     from_date: body.from_date || body.fromDate,
@@ -359,8 +347,7 @@ export async function get(body = {}, permission = null) {
 }
 
 /**
- * Create entry + optional bin_flow → updates ims_tray_master (live stock).
- * prod_bin_transaction is NOT written here (Bin Management only).
+ * Create entry + optional bin_flow → live tray + append-only prod_bin_tx_log.
  */
 export async function create(body = {}, ctx = {}) {
   const { actor = "user", permission = null, user = null } = ctx;
@@ -378,7 +365,7 @@ export async function create(body = {}, ctx = {}) {
   const flow = body.bin_flow && typeof body.bin_flow === "object" ? body.bin_flow : null;
 
   try {
-    const { data, detail, log_summary } = await withTransaction(async (client) => {
+    const { data, detail } = await withTransaction(async (client) => {
       const data = await createEntry(body, actor, { client });
       const entrydoc = data?.docno != null ? Number(data.docno) : null;
       if (flow) {
@@ -386,23 +373,13 @@ export async function create(body = {}, ctx = {}) {
           docno: data?.docno,
           actor,
           client,
-          writeLedger: false,
+          writeLedger: true,
         });
       }
       const jc = jcOf(body) || jcOf(data);
-      const createSnap = entryToLogSnap({ ...body, pjobcardno: jc, ...data });
-      const detail = buildEntryLogDetail(ENTRY_LOG_TYPES.CREATE, createSnap, null, null, entrydoc);
-      await insertEntryLog(
-        {
-          entrydoc,
-          type: ENTRY_LOG_TYPES.CREATE,
-          pjobcardno: createSnap.pjobcardno,
-          detail,
-          userc: actor,
-        },
-        client
-      );
-      return { data, detail, log_summary: detail.summary };
+      const createSnap = entryToActivitySnap({ ...body, pjobcardno: jc, ...data });
+      const detail = buildEntryActivityDetail(ENTRY_ACTIVITY_TYPES.CREATE, createSnap, null, null, entrydoc);
+      return { data, detail };
     });
 
     const autoApproved = Boolean(data?.usera || data?.approved_by);
@@ -417,7 +394,6 @@ export async function create(body = {}, ctx = {}) {
             ? " Industry 4.0 qty differs — approve required."
             : ""),
       data,
-      log_summary,
       log_detail: detail,
     };
   } catch (err) {
@@ -426,8 +402,7 @@ export async function create(body = {}, ctx = {}) {
 }
 
 /**
- * Update entry. Qty/bin change with bin_flow → resync ims_tray_master.
- * No prod_bin_transaction writes from PE.
+ * Update entry. Qty/bin change with bin_flow → resync live tray + bin ledger.
  */
 export async function update(body = {}, ctx = {}) {
   const { actor = "user", permission = null } = ctx;
@@ -453,7 +428,7 @@ export async function update(body = {}, ctx = {}) {
   }
 
   try {
-    const { data, detail, log_summary } = await withTransaction(async (client) => {
+    const { data, detail } = await withTransaction(async (client) => {
       const locked = await getEntry(id, { client, forUpdate: true });
       if (!locked) throw httpErr(404, "Entry not found.");
 
@@ -464,7 +439,7 @@ export async function update(body = {}, ctx = {}) {
           docno: id,
           actor,
           client,
-          writeLedger: false,
+          writeLedger: true,
         });
       }
 
@@ -476,8 +451,8 @@ export async function update(body = {}, ctx = {}) {
       );
       if (!data) throw httpErr(404, "Entry not found.");
 
-      const prevSnap = entryToLogSnap(locked);
-      const nextSnap = entryToLogSnap({
+      const prevSnap = entryToActivitySnap(locked);
+      const nextSnap = entryToActivitySnap({
         ...locked,
         ...body,
         pjobcardno: jcOf(body) || jcOf(locked),
@@ -492,18 +467,8 @@ export async function update(body = {}, ctx = {}) {
         starttime: body.starttime ?? locked.starttime,
         endtime: body.endtime ?? locked.endtime,
       });
-      const detail = buildEntryLogDetail(ENTRY_LOG_TYPES.UPDATE, nextSnap, prevSnap, null, Number(id));
-      await insertEntryLog(
-        {
-          entrydoc: Number(id),
-          type: ENTRY_LOG_TYPES.UPDATE,
-          pjobcardno: nextSnap.pjobcardno,
-          detail,
-          userc: actor,
-        },
-        client
-      );
-      return { data, detail, log_summary: detail.summary };
+      const detail = buildEntryActivityDetail(ENTRY_ACTIVITY_TYPES.UPDATE, nextSnap, prevSnap, null, Number(id));
+      return { data, detail };
     });
 
     return {
@@ -511,7 +476,6 @@ export async function update(body = {}, ctx = {}) {
       bin_ok: true,
       message: "Entry updated successfully.",
       data,
-      log_summary,
       log_detail: detail,
     };
   } catch (err) {
@@ -520,8 +484,7 @@ export async function update(body = {}, ctx = {}) {
 }
 
 /**
- * Hard-delete: reverse ims_tray_master first, log delete, then DELETE prod_entry.
- * No prod_bin_transaction writes from PE.
+ * Hard-delete: reverse live tray + append reverse bin ledger, then DELETE prod_entry.
  */
 export async function remove(body = {}, ctx = {}) {
   const { actor = "user", permission = null } = ctx;
@@ -532,32 +495,22 @@ export async function remove(body = {}, ctx = {}) {
   assertDocdt(permission, existing.docdt, "edit");
 
   try {
-    const { data, detail, log_summary } = await withTransaction(async (client) => {
+    const { data, detail } = await withTransaction(async (client) => {
       const locked = await getEntry(id, { client, forUpdate: true });
       if (!locked) throw httpErr(404, "Entry not found.");
 
-      await reverseProdEntryLiveBins(locked, { actor, client, writeLedger: false });
+      await reverseProdEntryLiveBins(locked, { actor, client, writeLedger: true });
 
-      const delSnap = entryToLogSnap(locked);
-      const detail = buildEntryLogDetail(ENTRY_LOG_TYPES.DELETE, delSnap, null, null, Number(id));
-      await insertEntryLog(
-        {
-          entrydoc: Number(id),
-          type: ENTRY_LOG_TYPES.DELETE,
-          pjobcardno: delSnap.pjobcardno,
-          detail,
-          userc: actor,
-        },
-        client
-      );
+      const delSnap = entryToActivitySnap(locked);
+      const detail = buildEntryActivityDetail(ENTRY_ACTIVITY_TYPES.DELETE, delSnap, null, null, Number(id));
 
       const data = await deleteEntry(id, actor, { client });
       if (!data) throw httpErr(404, "Entry not found.");
 
-      return { data, detail, log_summary: detail.summary };
+      return { data, detail };
     });
 
-    return { success: true, bin_ok: true, message: "Entry deleted successfully.", data, log_summary, log_detail: detail };
+    return { success: true, bin_ok: true, message: "Entry deleted successfully.", data, log_detail: detail };
   } catch (err) {
     throw httpErr(
       err.statusCode || err.status || 400,

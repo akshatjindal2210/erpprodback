@@ -1,4 +1,5 @@
-/** ERP sync — reuses IMS (erpInternalApi). Never throws. */
+/** ERP sync via IMS. Live if NODE_ENV=production; else console. */
+import config from "../../../../config/app/config.js";
 import dbQuery from "../../../../config/db/db.js";
 import logger from "../utils/logging/logger.js";
 import { fetchFromIMS, fetchImsDataRaw } from "../../../ims/lib/services/ims.service.js";
@@ -8,7 +9,7 @@ const ADD = {
   mstmac: ["eng_machine_master", "maccode"],
 };
 
-/** Before local INSERT: align PG sequence to ERP max so nextval = ERP last + 1 (not local MAX). */
+/** Align PG sequence to ERP max before local INSERT. */
 export async function prepareErpAdd(requestedData) {
   const cfg = ADD[requestedData];
   if (!cfg) return;
@@ -27,17 +28,22 @@ export async function prepareErpAdd(requestedData) {
   }
 }
 
-/** After local CRUD → ERP add/update/delete. */
+/** add/update/delete → ERP. */
 export async function syncToErp(type, data = {}, requestedData = "mstproc") {
   const filter = { type };
   for (const [k, v] of Object.entries(data)) if (v != null && v !== "") filter[k] = v;
-  const json = await fetchImsDataRaw(requestedData, filter);
-  const ok = Boolean(json?.success);
-  if (!ok) logger.error(`[erpSync] fail ${requestedData} ${type}: ${json?.message || ""}`);
-  return ok;
+
+  if (config.node_env === "production") {
+    const ok = Boolean((await fetchImsDataRaw(requestedData, filter))?.success);
+    if (!ok) logger.error(`[erp] ${requestedData} ${type} fail`);
+    return ok;
+  } else {
+    console.log(`[erp] ${requestedData} ${type}`, filter);
+    return true;
+  }
 }
 
-/** Next PK for eng master add — ERP mstmac/mstproc last + 1 (via prepareErpAdd + nextval). */
+/** Next eng master PK = ERP last + 1. */
 export async function nextErpMasterCode(requestedData) {
   const cfg = ADD[requestedData];
   if (!cfg) return null;
@@ -49,10 +55,8 @@ export async function nextErpMasterCode(requestedData) {
   return Number(row?.n) > 0 ? Number(row.n) : null;
 }
 
-/** ERP must succeed before local DB write (Engineering masters). */
+/** Fail hard if ERP sync fails (eng masters). */
 export async function assertErpSync(type, data, requestedData) {
   const ok = await syncToErp(type, data, requestedData);
-  if (!ok) {
-    throw Object.assign(new Error("ERP sync failed. Record was not saved."), { statusCode: 502 });
-  }
+  if (!ok) throw Object.assign(new Error("ERP sync failed. Record was not saved."), { statusCode: 502 });
 }

@@ -1,7 +1,7 @@
 import { auditUserName } from "../../../../core/lib/utils/auth/approval.js";
 import { logActivity } from "../../../../core/lib/utils/activity/logActivity.js";
 import { extractListParams } from "../../../../core/lib/utils/query/queryHelper.js";
-import { assignBin, assignBinLocation, batchBinManage, binManageReportBins, binManageReportSummary, getBinManage, hardDeleteBinManage, listBinManage, listBinManagePending, relieveBin, scanBin, transferBin, updateBinManage } from "../models/binManage.model.js";
+import { assignBin, assignBinLocation, batchBinManage, binManageReportBins, binManageReportSummary, getBinManage, hardDeleteBinManage, listBinManage, listBinManagePending, listBinTxLog, relieveBin, scanBin, transferBin, updateBinManage } from "../models/binManage.model.js";
 
 const ENTITY = "production_bin_manage";
 
@@ -58,6 +58,27 @@ export async function list(req, res) {
       limit: params.limit,
       type: filters.type || req.body?.type || null,
       search: params.search || req.body?.search || null,
+      from_date: filters.from_date || req.body?.from_date || null,
+      to_date: filters.to_date || req.body?.to_date || null,
+    });
+    return res.json({ success: true, ...data });
+  } catch (err) {
+    return send(res, err);
+  }
+}
+
+/** Append-only bin history (PE + Bin Manage) — separate from editable register. */
+export async function listTxLog(req, res) {
+  try {
+    const params = extractListParams(req.body || {});
+    const filters = req.body?.filters || {};
+    const data = await listBinTxLog({
+      page: params.page,
+      limit: params.limit,
+      type: filters.type || req.body?.type || null,
+      source: filters.source || req.body?.source || null,
+      search: params.search || req.body?.search || null,
+      journey: filters.journey || req.body?.journey || null,
       from_date: filters.from_date || req.body?.from_date || null,
       to_date: filters.to_date || req.body?.to_date || null,
     });

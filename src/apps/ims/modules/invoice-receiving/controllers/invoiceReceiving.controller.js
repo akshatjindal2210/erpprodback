@@ -4,12 +4,17 @@ import { clearGateInvoiceReceiving, findGateByBillNo, findMatchedOutGateRows, fi
 import { GATE_PENDING_MIN_BILL_DT, resolveGateImsBilldtFilter } from "../../gate-entry/utils/imsBillDateFilter.js";
 import { applyTimestamp, UPLOAD_TIMESTAMP_TYPES } from "../../../../rmstore/lib/utils/applyUploadTimestamp.js";
 import { auditUserName } from "../../../../core/lib/utils/auth/approval.js";
-import { buildGateReceivingPayload, isErpNullString, parseExistingPathsFromBody, parseReceivingMeta } from "../utils/buildInvReceivingUploadFilter.js";
-import { moduleDocuments, syncDocumentPaths, mapMulterFilesWithRemarks, receivingDocumentsFromRows, receivingFileFromRows } from "../../../../../lib/documents/index.js";
+import { buildGateReceivingPayload, expandIrUploadPath, isErpNullString, parseExistingPathsFromBody, parseReceivingMeta } from "../utils/buildInvReceivingUploadFilter.js";
+import { moduleDocuments, syncDocumentPaths, mapMulterFilesWithRemarks, receivingDocumentsFromRows, receivingFileFromRows, unlinkDiskFiles } from "../../../../../lib/documents/index.js";
+import { normDocPath } from "../../../../../lib/documents/documents.utils.js";
 
 const MODULE = "invoice_receiving";
 const irDocuments = moduleDocuments(MODULE);
 const MODE_PERM = { add: "can_add", edit: "can_edit", approve: "can_authorize" };
+
+function irPublicPath(p) {
+  return normDocPath(expandIrUploadPath(p) || p);
+}
 
 /** Map gate row → Invoice Receiving list/drawer shape (no ERP). billdt as stored — same as Gate Entry. */
 async function mapGateToIrRow(gate, accName = null, docRows = null) {
@@ -43,7 +48,7 @@ async function mapGateToIrRow(gate, accName = null, docRows = null) {
   return out;
 }
 
-/** Add / Edit / Approve are separate — Add alone cannot edit. */
+/** Add = Pending until approved · Edit = approved Register · Approve = authorize. */
 const canMode = (req, mode) => {
   if (String(req.user?.type || "").toLowerCase() === "super_admin") return true;
   const p = req.permission || {};
@@ -131,8 +136,11 @@ export async function updateInvoiceReceiving(req, res) {
     if (!canMode(req, mode)) return res.status(403).json({ success: false, message: "No access for this action." });
 
     const newFiles = mapMulterFilesWithRemarks(req, (f) => toImsIrPublicUploadPath(f));
-    const existingPaths = parseExistingPathsFromBody(req.body).filter((p) => !isErpNullString(p));
-    const file_paths = [...existingPaths, ...newFiles.map((f) => f.docPath)];
+    // Expand kept paths so sync/unlink match listActive (`uploads/…`) — do not rewrite newFiles
+    const existingPaths = parseExistingPathsFromBody(req.body)
+      .map((p) => irPublicPath(p))
+      .filter((p) => !isErpNullString(p));
+    const file_paths = [...existingPaths, ...newFiles.map((f) => f.docPath).filter(Boolean)];
 
     if (file_paths.length === 0) {
       return res.status(400).json({ success: false, message: "At least one PDF or image attachment is required." });
@@ -177,12 +185,18 @@ export async function updateInvoiceReceiving(req, res) {
       });
     }
 
+    // Snapshot before soft-sync; hard-unlink only paths actually dropped (IR opt-in)
+    const before = await irDocuments.listActive(gate.uid);
+    const keepSet = new Set(file_paths.map(irPublicPath).filter(Boolean));
+    const removed = before.filter((d) => !keepSet.has(irPublicPath(d.doc_path)));
+
     await syncDocumentPaths(irDocuments, {
       modRef: gate.uid,
       userOrId: req,
       keepPaths: existingPaths,
       newFiles,
     });
+    unlinkDiskFiles(removed);
 
     return res.json({
       success: true,
@@ -215,7 +229,9 @@ export async function deleteInvoiceReceiving(req, res) {
       });
     }
 
+    const before = await irDocuments.listActive(gate.uid);
     await irDocuments.removeAllActive(gate.uid);
+    unlinkDiskFiles(before);
 
     return res.json({
       success: true,

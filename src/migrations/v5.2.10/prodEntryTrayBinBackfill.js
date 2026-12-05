@@ -4,12 +4,12 @@
  *
  * ims_tray_master      · qty→aqty · lid→locid · +entrytype,ref,mqty
  * prod_entry           · short final cols (rproc/opid/tqty/…/i4qty · userc/datec)
- * prod_bin_transaction · rename from prod_bin_manage · short cols · hard delete
- * prod_entry_log       · slim cols + detail JSONB (no flat qty/bin cols)
+ * prod_bin_tx · rename from prod_bin_manage / prod_bin_transaction · short cols · hard delete
+ * (prod_entry_log dropped — see dropProdEntryLog.js)
  */
 import dbQuery from "../../config/db/db.js";
 import { IMS_TABLES, PRODUCTION_TABLES as T } from "../../config/db/dbTables.js";
-import { columnExists, dropColumnIfExists, dropIndexesIfExist, ensureColumns, ensureColumnType, ensureIndexes, patchCol, renameColumnIfExists } from "../../config/db/ensureDbColumns.js";
+import { columnExists, dropColumnIfExists, dropIndexesIfExist, ensureColumns, ensureColumnType, ensureIndexes, patchCol, renameColumnIfExists, renameTableIfExists } from "../../config/db/ensureDbColumns.js";
 
 async function tableOk(name) {
   const rows = await dbQuery(
@@ -143,31 +143,17 @@ async function patchEntry() {
   ]);
 }
 
-/** Rename prod_bin_manage → prod_bin_transaction when needed. Drop draft `prod_transaction` (never the register). */
-async function renameBinManageToTransaction() {
-  // Draft separate txn table was abandoned — register is prod_bin_transaction only.
+/** Rename legacy register names → prod_bin_tx. Drop draft `prod_transaction`. */
+async function renameBinManageToTx() {
   if (await tableOk("prod_transaction")) {
     await dbQuery(`DROP TABLE IF EXISTS prod_transaction`);
   }
-
-  const hasOld = await tableOk("prod_bin_manage");
-  const hasNew = await tableOk("prod_bin_transaction");
-  if (hasOld && !hasNew) {
-    await dbQuery(`ALTER TABLE prod_bin_manage RENAME TO prod_bin_transaction`);
-    return;
-  }
-  if (hasOld && hasNew) {
-    const rows = await dbQuery(`SELECT COUNT(*)::int AS n FROM prod_bin_transaction`);
-    const n = Number(rows?.[0]?.n) || 0;
-    if (n === 0) {
-      await dbQuery(`DROP TABLE prod_bin_transaction`);
-      await dbQuery(`ALTER TABLE prod_bin_manage RENAME TO prod_bin_transaction`);
-    }
-  }
+  await renameTableIfExists(dbQuery, "prod_bin_manage", "prod_bin_tx");
+  await renameTableIfExists(dbQuery, "prod_bin_transaction", "prod_bin_tx");
 }
 
 async function patchBin() {
-  const TABLE = T.BIN_TRANSACTION;
+  const TABLE = T.BIN_TX;
   await renameColumnIfExists(dbQuery, TABLE, "id", "docno");
   await renameColumnIfExists(dbQuery, TABLE, "start_bin", "inbin");
   await renameColumnIfExists(dbQuery, TABLE, "end_bin", "outbin");
@@ -232,166 +218,9 @@ async function patchBin() {
   ]);
 }
 
-/**
- * Slim prod_entry_log: entrydoc/type/pjobcardno/detail/datec/userc.
- * If legacy flat cols still exist, pack once into compact detail JSON, then drop them.
- * detail shape: { summary, machine, shift, prd, ok, rej, lose, inbin?, outbin?, remark? }
- * (jc stays on column pjobcardno only — not inside detail)
- */
-async function patchEntryLog() {
-  const TABLE = T.ENTRY_LOG;
-
-  await renameColumnIfExists(dbQuery, TABLE, "jc", "pjobcardno");
-  await renameColumnIfExists(dbQuery, TABLE, "created_at", "datec");
-  await renameColumnIfExists(dbQuery, TABLE, "created_by", "userc");
-
-  await ensureColumns(dbQuery, TABLE, [
-    patchCol("entrydoc", "INTEGER"),
-    patchCol("type", "VARCHAR(24)"),
-    patchCol("pjobcardno", "VARCHAR(50)"),
-    patchCol("detail", "JSONB NOT NULL DEFAULT '{}'::jsonb"),
-    patchCol("datec", "TIMESTAMPTZ NOT NULL DEFAULT NOW()"),
-    patchCol("userc", "VARCHAR(100)"),
-  ]);
-
-  const has = {
-    machine: await columnExists(dbQuery, TABLE, "machine"),
-    shift: await columnExists(dbQuery, TABLE, "shift"),
-    prdqty: await columnExists(dbQuery, TABLE, "prdqty"),
-    okqty: await columnExists(dbQuery, TABLE, "okqty"),
-    rejqty: await columnExists(dbQuery, TABLE, "rejqty"),
-    loseqty: await columnExists(dbQuery, TABLE, "loseqty"),
-    summary: await columnExists(dbQuery, TABLE, "summary"),
-    remark: await columnExists(dbQuery, TABLE, "remark"),
-    note: await columnExists(dbQuery, TABLE, "note"),
-    inbin: await columnExists(dbQuery, TABLE, "inbin"),
-    outbin: await columnExists(dbQuery, TABLE, "outbin"),
-    data: await columnExists(dbQuery, TABLE, "data"),
-  };
-
-  if (Object.values(has).some(Boolean)) {
-    // Pack legacy flat / data JSON → compact detail (skip rows that already have useful detail)
-    await dbQuery(`
-      UPDATE ${TABLE} t
-      SET detail = (
-        jsonb_strip_nulls(
-          COALESCE(t.detail, '{}'::jsonb)
-          ${has.data ? `|| CASE WHEN jsonb_typeof(t.data) = 'object' THEN t.data ELSE '{}'::jsonb END` : ""}
-          || jsonb_build_object(
-            'summary', COALESCE(
-              NULLIF(t.detail->>'summary', ''),
-              ${has.data ? `NULLIF(t.data->>'summary', '')` : "NULL"},
-              ${has.summary ? `NULLIF(TRIM(COALESCE(t.summary, '')), '')` : "NULL"},
-              CASE
-                WHEN t.entrydoc IS NOT NULL THEN
-                  INITCAP(LOWER(COALESCE(t.type, 'entry'))) || ' entry, id ' || t.entrydoc::text
-                ELSE INITCAP(LOWER(COALESCE(t.type, 'entry'))) || ' entry'
-              END
-            ),
-            'machine', COALESCE(
-              (NULLIF(t.detail->>'machine', ''))::int,
-              ${has.data ? `(NULLIF(t.data->>'machine', ''))::int` : "NULL"},
-              ${has.machine ? "t.machine" : "NULL"}
-            ),
-            'shift', COALESCE(
-              (NULLIF(t.detail->>'shift', ''))::int,
-              ${has.data ? `(NULLIF(t.data->>'shift', ''))::int` : "NULL"},
-              ${has.shift ? "t.shift" : "NULL"}
-            ),
-            'prd', COALESCE(
-              (NULLIF(COALESCE(t.detail->>'prd', t.detail->>'prdqty'), ''))::numeric,
-              ${has.data ? `(NULLIF(COALESCE(t.data->>'prd', t.data->>'prdqty'), ''))::numeric` : "NULL"},
-              ${has.prdqty ? "t.prdqty" : "NULL"}
-            ),
-            'ok', COALESCE(
-              (NULLIF(COALESCE(t.detail->>'ok', t.detail->>'okqty'), ''))::numeric,
-              ${has.data ? `(NULLIF(COALESCE(t.data->>'ok', t.data->>'okqty'), ''))::numeric` : "NULL"},
-              ${has.okqty ? "t.okqty" : "NULL"}
-            ),
-            'rej', COALESCE(
-              (NULLIF(COALESCE(t.detail->>'rej', t.detail->>'rejqty'), ''))::numeric,
-              ${has.data ? `(NULLIF(COALESCE(t.data->>'rej', t.data->>'rejqty'), ''))::numeric` : "NULL"},
-              ${has.rejqty ? "t.rejqty" : "NULL"}
-            ),
-            'lose', COALESCE(
-              (NULLIF(COALESCE(t.detail->>'lose', t.detail->>'loseqty'), ''))::numeric,
-              ${has.data ? `(NULLIF(COALESCE(t.data->>'lose', t.data->>'loseqty'), ''))::numeric` : "NULL"},
-              ${has.loseqty ? "t.loseqty" : "NULL"}
-            ),
-            'inbin', COALESCE(
-              NULLIF(t.detail->>'inbin', ''),
-              ${has.data ? `NULLIF(t.data->>'inbin', '')` : "NULL"},
-              ${has.inbin ? `NULLIF(TRIM(COALESCE(t.inbin::text, '')), '')` : "NULL"}
-            ),
-            'outbin', COALESCE(
-              NULLIF(t.detail->>'outbin', ''),
-              ${has.data ? `NULLIF(t.data->>'outbin', '')` : "NULL"},
-              ${has.outbin ? `NULLIF(TRIM(COALESCE(t.outbin::text, '')), '')` : "NULL"}
-            ),
-            'remark', COALESCE(
-              NULLIF(t.detail->>'remark', ''),
-              ${has.data ? `NULLIF(COALESCE(t.data->>'remark', t.data->>'note'), '')` : "NULL"},
-              ${has.remark ? `NULLIF(TRIM(COALESCE(t.remark, '')), '')` : "NULL"},
-              ${has.note ? `NULLIF(TRIM(COALESCE(t.note, '')), '')` : "NULL"}
-            )
-          )
-        )
-        - 'jc' - 'pjobcardno' - 'prdqty' - 'okqty' - 'rejqty' - 'loseqty'
-        - 'binmode' - 'binqty' - 'note' - 'entrydoc' - 'type'
-      )
-      WHERE t.detail IS NULL
-         OR t.detail = '{}'::jsonb
-         OR NOT (
-           jsonb_exists(t.detail, 'summary')
-           OR jsonb_exists(t.detail, 'ok')
-           OR jsonb_exists(t.detail, 'prd')
-           OR jsonb_exists(t.detail, 'outbin')
-         );
-    `).catch((err) => {
-      console.error("[v5.2.10] prod_entry_log detail pack skipped:", err?.message || err);
-    });
-  }
-
-  // Always strip jc/pjobcardno from detail (lives on column only)
-  // Avoid jsonb `?` — dbQuery turns `?` into `$1` placeholders.
-  await dbQuery(`
-    UPDATE ${TABLE}
-    SET detail = detail - 'jc' - 'pjobcardno'
-    WHERE jsonb_exists(detail, 'jc') OR jsonb_exists(detail, 'pjobcardno')
-  `).catch(() => {});
-
-  for (const name of [
-    "data",
-    "machine",
-    "shift",
-    "prdqty",
-    "okqty",
-    "rejqty",
-    "loseqty",
-    "binmode",
-    "inbin",
-    "outbin",
-    "binqty",
-    "note",
-    "remark",
-    "summary",
-    "jc",
-  ]) {
-    await dropColumnIfExists(dbQuery, TABLE, name);
-  }
-
-  await ensureIndexes(dbQuery, [
-    `CREATE INDEX IF NOT EXISTS prod_entry_log_datec_idx ON ${TABLE} (datec DESC)`,
-    `CREATE INDEX IF NOT EXISTS prod_entry_log_entry_idx ON ${TABLE} (entrydoc, datec DESC)`,
-    `CREATE INDEX IF NOT EXISTS prod_entry_log_pjc_idx ON ${TABLE} (pjobcardno) WHERE pjobcardno IS NOT NULL`,
-    `CREATE INDEX IF NOT EXISTS prod_entry_log_type_idx ON ${TABLE} (type)`,
-  ]);
-}
-
 export default async function up() {
   if (await tableOk("ims_tray_master")) await patchTray();
   if (await tableOk("prod_entry")) await patchEntry();
-  await renameBinManageToTransaction();
-  if (await tableOk("prod_bin_transaction")) await patchBin();
-  if (await tableOk("prod_entry_log")) await patchEntryLog();
+  await renameBinManageToTx();
+  if (await tableOk("prod_bin_tx")) await patchBin();
 }

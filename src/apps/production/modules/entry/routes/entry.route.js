@@ -7,14 +7,13 @@ import { authenticate } from "../../../../core/lib/middleware/auth.js";
 import { accessControl } from "../../../../core/lib/middleware/accessControl.js";
 import { getPlanningEmployeesHelper, getPlanningShiftOp, getPlanningShifts } from "../../plan/controllers/plan.controller.js";
 import { approveProductionEntry, createProductionEntry, deleteProductionEntry, getProductionEntry, getProductionEntryIndustry40Qty, getProductionEntryJcPlan, listProductionEntries, listProductionEntryBinOptions, listProductionEntryBins, listProductionEntryJcsByMachine,
-  listProductionEntryLinkedBins, listProductionEntryLogs, listProductionEntryRunningJcs, scanProductionEntryBin, updateProductionEntry } from "../controllers/entry.controller.js";
+  listProductionEntryLinkedBins, listProductionEntryRunningJcs, scanProductionEntryBin, updateProductionEntry } from "../controllers/entry.controller.js";
 
 const router = express.Router();
 const MOD = "production_entry";
 
 router.post("/list", authenticate, accessControl(MOD, "view"), listProductionEntries);
 router.post("/get", authenticate, accessControl(MOD, "view"), getProductionEntry);
-router.post("/log", authenticate, accessControl(MOD, "view"), listProductionEntryLogs);
 
 router.post("/shifts", authenticate, accessControl(MOD, "view"), getPlanningShifts);
 router.post("/shift-ops", authenticate, accessControl(MOD, "view"), getPlanningShiftOp);

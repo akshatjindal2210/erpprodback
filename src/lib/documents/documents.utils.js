@@ -71,6 +71,28 @@ export function absUploadPath(docPath) {
   return path.join(config.uploadPath, rel);
 }
 
+/**
+ * Opt-in hard unlink of upload files on disk. Soft-delete (`removeDocument`) never calls this.
+ * Pass document rows (`doc_path`) or public path strings — only when a module needs disk purge.
+ * @returns {number} files unlinked
+ */
+export function unlinkDiskFiles(docsOrPaths = []) {
+  let n = 0;
+  for (const item of docsOrPaths || []) {
+    const rel = normDocPath(typeof item === "string" ? item : item?.doc_path);
+    if (!rel || !rel.startsWith("uploads/")) continue;
+    const abs = absUploadPath(rel);
+    try {
+      if (!abs || !fs.existsSync(abs)) continue;
+      fs.unlinkSync(abs);
+      n += 1;
+    } catch (err) {
+      console.warn(`[documents] disk unlink failed — ${abs}: ${err?.message || err}`);
+    }
+  }
+  return n;
+}
+
 /** Multer file → public `uploads/…` path. */
 export function publicPathOf(file) {
   if (!file?.path) return null;

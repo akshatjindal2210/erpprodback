@@ -432,7 +432,7 @@ export async function updateEntry(docno, raw = {}, user = null, { client = null 
   return getEntry(updated.docno, { client });
 }
 
-/** Hard-delete prod_entry row. Call after writing prod_entry_log delete. */
+/** Hard-delete prod_entry row. */
 export async function deleteEntry(docno, _user = null, { client = null } = {}) {
   const id = n(docno);
   if (!(id > 0)) return null;

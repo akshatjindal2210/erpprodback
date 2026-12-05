@@ -1,14 +1,10 @@
 import dbQuery from "../../../../../../config/db/db.js";
 import { PRODUCTION_TABLES as T } from "../../../../../../config/db/dbTables.js";
 
-/**
- * prod_bin_transaction — 
- * Bin register (assign / transfer / relieve / location). Hard delete.
- * Audit: datec/userc · datee/usere · datea/usera
- */
+/** prod_bin_tx — Bin register (assign / transfer / relieve / location). Hard delete. */
 export async function createProdBinTransactionTable() {
   await dbQuery(`
-    CREATE TABLE IF NOT EXISTS ${T.BIN_TRANSACTION} (
+    CREATE TABLE IF NOT EXISTS ${T.BIN_TX} (
       docno         SERIAL PRIMARY KEY,
       type          TEXT NOT NULL DEFAULT 'assign',
       pjobcardno    VARCHAR(50),
@@ -26,11 +22,11 @@ export async function createProdBinTransactionTable() {
       usere         VARCHAR(100)
     );
 
-    CREATE INDEX IF NOT EXISTS prod_bin_tx_datec_idx ON ${T.BIN_TRANSACTION} (datec DESC);
-    CREATE INDEX IF NOT EXISTS prod_bin_tx_outbin_idx ON ${T.BIN_TRANSACTION} (outbin, docno DESC);
-    CREATE INDEX IF NOT EXISTS prod_bin_tx_inbin_idx ON ${T.BIN_TRANSACTION} (inbin);
-    CREATE INDEX IF NOT EXISTS prod_bin_tx_pjc_idx ON ${T.BIN_TRANSACTION} (pjobcardno) WHERE pjobcardno IS NOT NULL;
-    CREATE INDEX IF NOT EXISTS prod_bin_tx_mac_idx ON ${T.BIN_TRANSACTION} (maccode) WHERE maccode IS NOT NULL;
-    CREATE INDEX IF NOT EXISTS prod_bin_tx_bindoc_idx ON ${T.BIN_TRANSACTION} (bindocno) WHERE bindocno IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS prod_bin_tx_datec_idx ON ${T.BIN_TX} (datec DESC);
+    CREATE INDEX IF NOT EXISTS prod_bin_tx_outbin_idx ON ${T.BIN_TX} (outbin, docno DESC);
+    CREATE INDEX IF NOT EXISTS prod_bin_tx_inbin_idx ON ${T.BIN_TX} (inbin);
+    CREATE INDEX IF NOT EXISTS prod_bin_tx_pjc_idx ON ${T.BIN_TX} (pjobcardno) WHERE pjobcardno IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS prod_bin_tx_mac_idx ON ${T.BIN_TX} (maccode) WHERE maccode IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS prod_bin_tx_bindoc_idx ON ${T.BIN_TX} (bindocno) WHERE bindocno IS NOT NULL;
   `);
 }
