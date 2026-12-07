@@ -63,10 +63,17 @@ async function pdfToImageItems(doc) {
     if (size > MAX_ATTACH_BYTES) return [];
     // Large PDFs: first pages only + short timeout so print stays fast.
     const lite = size > LARGE_PDF_BYTES;
-    const pages = await rasterizePdfPages(doc.diskPath, {
-      lite,
-      timeoutMs: lite ? 20_000 : 45_000,
-    });
+    let pages;
+    try {
+      pages = await rasterizePdfPages(doc.diskPath, {
+        lite,
+        timeoutMs: lite ? 20_000 : 45_000,
+      });
+    } catch (firstErr) {
+      // One retry in lite mode (fewer pages, smaller JPEG) before giving up.
+      console.error("[coil finder-report] PDF embed retry (lite):", doc?.fileName, firstErr?.message || firstErr);
+      pages = await rasterizePdfPages(doc.diskPath, { lite: true, timeoutMs: 30_000 });
+    }
     const title = attachTitle(doc);
     const fileName = doc.fileName || "";
     return pages.map((src, i) => ({
@@ -320,6 +327,7 @@ function renderReportChrome({
   generatedAt,
   customer,
   mrn_uid,
+  rejectReason = "",
 }) {
   return `
       <div class="fn-head-row">
@@ -339,7 +347,10 @@ function renderReportChrome({
           <div><span class="k">MRN UID</span> ${escapeHtml(mrn_uid)}</div>
           <div class="fn-meta-date"><span class="k">Date</span> ${escapeHtml(generatedAt)}</div>
         </div>
-        <div class="fn-meta-cust"><span class="k">Supplier</span> <span class="fn-cust-name">${escapeHtml(customer || "—")}</span></div>
+        <div class="fn-meta-cust-row">
+          <div class="fn-meta-cust"><span class="k">Supplier</span> <span class="fn-cust-name">${escapeHtml(customer || "—")}</span></div>
+          ${rejectReason ? `<div class="fn-meta-reject"><span class="k">Reject Reason</span> <span class="fn-reject-text">${escapeHtml(rejectReason)}</span></div>` : ""}
+        </div>
       </div>`;
 }
 
@@ -392,13 +403,10 @@ async function renderAttachmentPages(documents = []) {
   const embeddedIds = new Set();
 
   const pdfPageMap = new Map();
-  await Promise.all(
-    ordered
-      .filter((doc) => isPdfFile(doc.diskPath) || doc.isPdf)
-      .map(async (doc) => {
-        pdfPageMap.set(doc.id, await pdfToImageItems(doc));
-      })
-  );
+  // One PDF at a time — parallel child processes time out on small servers.
+  for (const doc of ordered.filter((d) => isPdfFile(d.diskPath) || d.isPdf)) {
+    pdfPageMap.set(doc.id, await pdfToImageItems(doc));
+  }
 
   const items = [];
   for (const doc of ordered) {
@@ -465,6 +473,7 @@ export async function buildCoilFinderReportDocument(payload = {}) {
   const logoHtml = getPrintLogoBlock();
   const mainChrome = renderReportChrome({
     ...chromeCtx,
+    rejectReason: String(coil.report_reason || "").trim(),
     logoHtml,
     reportSubtitle: "RM Quality Check Report",
   });
@@ -563,6 +572,15 @@ export async function buildCoilFinderReportDocument(payload = {}) {
     .fn-meta-cust { margin-top: 1.5mm; font-size: 10pt; word-break: break-word; }
     .fn-meta-cust .k { font-weight: 700; margin-right: 2mm; }
     .fn-cust-name { font-weight: 600; }
+    .fn-meta-cust-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 8mm;
+    }
+    .fn-meta-reject { margin-top: 1.5mm; font-size: 10pt; text-align: right; flex-shrink: 0; max-width: 90mm; }
+    .fn-meta-reject .k { font-weight: 700; margin-right: 2mm; }
+    .fn-reject-text { color: #dc2626; font-weight: 700; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 
     .cfr-body { margin-top: 6mm; }
     .cfr-section {
@@ -786,7 +804,7 @@ export async function buildCoilFinderReportDocument(payload = {}) {
         ${iprPhotosHtml}
         <div class="cfr-section">
           <h2 class="cfr-section-title">${escapeHtml(numberedSectionTitle("coil_details", { hasIprPhotos }))}</h2>
-          ${renderDetails(payload.details || [])}
+          ${renderDetails((payload.details || []).filter((row) => row.key !== "reason"))}
         </div>
 
         <div class="cfr-section">

@@ -1,5 +1,6 @@
 import dbQuery, { withTransaction } from "../../../../../config/db/db.js";
-import { ENGINEERING_TABLES as E, RMSTORE_TABLES as R } from "../../../../../config/db/dbTables.js";
+import { ENGINEERING_TABLES as E, PRODUCTION_TABLES as P } from "../../../../../config/db/dbTables.js";
+import { JOB_CARD_STATUS_CODE } from "../../../../production/modules/jc/jobCard.config.js";
 import { getImsMapsSafe, canonicalCode } from "../../../../ims/lib/utils/erp-api/lookup/imsLookup.js";
 import { resolveProductionSnapshot } from "../../../../rmstore/modules/production/utils/erpItems.js";
 import { PROCESS_FLAGS, PROCESS_STAGE, flagsOf } from "../../process-master/models/processMaster.model.js";
@@ -65,7 +66,8 @@ function rmObjectsFrom(src) {
     .filter(Boolean);
 }
 
-export async function planRmByPrimeItems(itemDcodes = [], _rmMap = null, { storeFallback = false } = {}) {
+/** Item RM per prime item — `eng_item_process.rm_items` is the only source. */
+export async function planRmByPrimeItems(itemDcodes = []) {
   const dcodes = uniqNums(itemDcodes);
   if (!dcodes.length) return new Map();
   const eng = await dbQuery(
@@ -73,17 +75,7 @@ export async function planRmByPrimeItems(itemDcodes = [], _rmMap = null, { store
      WHERE item_dcode = ANY($1::int[]) AND is_deleted = false`,
     [dcodes]
   );
-  const out = new Map((eng || []).map((r) => [Number(r.item_dcode), rmObjectsFrom({ rm_items: r.rm_items })]));
-  if (!storeFallback) return out;
-  const store = await dbQuery(
-    `SELECT item_dcode, rm_items FROM ${R.MASTER_PRODUCTION} WHERE item_dcode = ANY($1::int[]) AND is_deleted = false`,
-    [dcodes]
-  );
-  for (const r of store || []) {
-    const d = Number(r.item_dcode);
-    if (!(out.get(d) || []).length) out.set(d, rmObjectsFrom({ rm_items: r.rm_items }));
-  }
-  return out;
+  return new Map((eng || []).map((r) => [Number(r.item_dcode), rmObjectsFrom({ rm_items: r.rm_items })]));
 }
 
 function toLine(p, proc) {
@@ -405,7 +397,7 @@ function hasPlan(row, type) {
 
 async function upsertPlan(client, { type, item_dcode, process, rm_items = [], user, allowUpdate = true }) {
   const { rows: found } = await client.query(
-    `SELECT item_dcode, prime_process, finish_process, is_deleted
+    `SELECT item_dcode, rm_items, prime_process, finish_process, is_deleted
      FROM ${IP} WHERE item_dcode = $1 FOR UPDATE`,
     [item_dcode]
   );
@@ -415,6 +407,11 @@ async function upsertPlan(client, { type, item_dcode, process, rm_items = [], us
   const alive = row && row.is_deleted !== true;
   const already = alive && hasPlan(row, type);
 
+  // Add is only for a blank prime item. An RM-only row (RM mapped in RM Store) is filled via Edit.
+  if (!allowUpdate && type === PROCESS_TYPE.PRIME && alive && !already && rmObjectsFrom({ rm_items: row.rm_items }).length) {
+    throw httpError(409, "RM already mapped.");
+  }
+
   const insertRace = (err) => {
     if (err?.code === "23505") throw httpError(409, "This item was just saved by another request. Refresh and try again.");
     throw err;
@@ -422,7 +419,7 @@ async function upsertPlan(client, { type, item_dcode, process, rm_items = [], us
 
   // Save/edit always resets row approval → Pending (single outer columns).
   if (already) {
-    if (!allowUpdate) throw httpError(409, "This item already has a process. Open Edit to change it.");
+    if (!allowUpdate) throw httpError(409, "This item already has a process.");
     if (type === PROCESS_TYPE.PRIME) {
       await client.query(
         `UPDATE ${IP}
@@ -501,7 +498,17 @@ export async function savePrime({ item_dcode, processJson, rm_items, user, allow
   if ((await resolvePrimeItemDcode(itemDcode)) !== itemDcode) {
     throw httpError(400, "This is a finish item — save its process in Finish Process Master.");
   }
-  const snap = await resolveProductionSnapshot(itemDcode, rm_items ?? processJson?.rm_items ?? []);
+  // RM already mapped (RM Store) is pre-filled and locked: keep it, ignore the submitted list.
+  // Only a blank RM is taken from the request.
+  const engRow = await getEngRow(itemDcode);
+  const existingRm = rmObjectsFrom({ rm_items: engRow?.rm_items });
+  // The first prime process needs the RM approved in RM Store → Item RM Master.
+  if (existingRm.length && engRow?.prime_process == null && engRow?.is_approved !== true) {
+    throw httpError(400, "RM is pending approval. Approve it in Item RM Master first.");
+  }
+  const snap = existingRm.length
+    ? { rm_items: existingRm }
+    : await resolveProductionSnapshot(itemDcode, rm_items ?? processJson?.rm_items ?? []);
   const stages = await buildStages(processJson, PROCESS_TYPE.PRIME);
   const connecting = Number(processJson?.connecting_process_id);
   if (!connecting) throw httpError(400, "Select a connecting stage.");
@@ -529,51 +536,40 @@ export async function deletePrime({ id, user }) {
   const itemDcode = Number(id);
   return withTransaction(async (client) => {
     const { rows: found } = await client.query(
-      `SELECT item_dcode, prime_process, finish_process FROM ${IP}
-       WHERE item_dcode = $1 AND is_deleted = false FOR UPDATE`,
+      `SELECT prime_process FROM ${IP} WHERE item_dcode = $1 AND is_deleted = false FOR UPDATE`,
       [itemDcode]
     );
     if (!found.length) throw httpError(404, "Prime process not found.");
+    if (found[0].prime_process == null) throw httpError(409, "No prime process to delete.");
 
-    const row = found[0];
-    const hasPrime = row.prime_process != null;
-
-    if (!hasPrime && row.finish_process != null) {
-      throw httpError(409, "This row only has Finish process. Delete it from Finish Process Master.");
+    // A prime with an open Job Card (not Complete) is in use — it cannot be deleted.
+    const { rows: openJc } = await client.query(
+      `SELECT pjobcardno FROM ${P.JC}
+       WHERE itemdcode = $1 AND is_deleted = false AND status_code <> $2
+       ORDER BY docno LIMIT 5`,
+      [itemDcode, JOB_CARD_STATUS_CODE.COMPLETE]
+    );
+    if (openJc.length) {
+      throw httpError(409, `Job Card ${openJc.map((r) => r.pjobcardno).join(", ")} is still open for this item.`);
     }
 
-    if (hasPrime) {
-      const { rows: fgRows } = await client.query(
-        `SELECT item_dcode FROM ${IP} WHERE is_deleted = false AND finish_process IS NOT NULL`
-      );
-      const itemMap = await imsItemMap();
-      const primeItemOf = (dcode) => Number(itemMap.get(canonicalCode(dcode))?.primitemdcode) || Number(dcode);
-      const fg = (fgRows || []).filter((r) => primeItemOf(r.item_dcode) === itemDcode);
-      if (fg.length) {
-        const codes = fg.map((r) => itemMap.get(canonicalCode(r.item_dcode))?.item_code || r.item_dcode);
-        throw httpError(409, `Finish process of ${codes.join(", ")} uses this prime. Delete their Finish process first.`);
-      }
-    }
+    // Deleting the prime removes everything under it: its RM, its prime process and the
+    // Finish process of every finish item that uses this prime.
+    const { rows: fgRows } = await client.query(
+      `SELECT item_dcode FROM ${IP} WHERE is_deleted = false AND finish_process IS NOT NULL`
+    );
+    const itemMap = await imsItemMap();
+    const primeItemOf = (dcode) => Number(itemMap.get(canonicalCode(dcode))?.primitemdcode) || Number(dcode);
+    const fgIds = (fgRows || []).map((r) => Number(r.item_dcode)).filter((d) => primeItemOf(d) === itemDcode);
 
-    if (row.finish_process != null) {
-      await client.query(
-        `UPDATE ${IP}
-         SET prime_process = NULL, rm_items = '[]'::jsonb,
-             updated_by = $2, updated_at = NOW(),
-             is_approved = false, approved_by = NULL, approved_at = NULL
-         WHERE item_dcode = $1`,
-        [itemDcode, user]
-      );
-    } else {
-      await client.query(
-        `UPDATE ${IP}
-         SET is_deleted = true, deleted_by = $2, deleted_at = NOW(),
-             prime_process = NULL, rm_items = '[]'::jsonb,
-             is_approved = false, approved_by = NULL, approved_at = NULL
-         WHERE item_dcode = $1 AND is_deleted = false`,
-        [itemDcode, user]
-      );
-    }
+    await client.query(
+      `UPDATE ${IP}
+       SET is_deleted = true, deleted_by = $2, deleted_at = NOW(),
+           prime_process = NULL, finish_process = NULL, rm_items = '[]'::jsonb,
+           is_approved = false, approved_by = NULL, approved_at = NULL
+       WHERE item_dcode = ANY($1::int[]) AND is_deleted = false`,
+      [[...new Set([itemDcode, ...fgIds])], user]
+    );
     return { id: itemDcode };
   });
 }

@@ -20,9 +20,9 @@ import { buildMinusRemovedBoxIdsJson, parseRemovedBoxIdsJson, buildAddPendingMet
 import { buildQtyUpdatePayload, parseQtyUpdatePayload } from "../utils/update/stockAdjustmentUpdatePayload.js";
 import { parsePositiveIntId } from "../../../../core/lib/utils/query/parseId.js";
 import { equalUidLists } from "../../../lib/stickerUidHelpers.js";
+import { pushErpStockAdjust } from "../../../lib/services/ims.service.js";
 
 const STOCK_CFG = getCrudModuleConfig("stock_adjustment");
-
 /** Minus / box removal — add, edit, authorize, or delete on stock_adjustment (not delete-only). */
 function canUserRemoveInventoryBoxes(req) {
   if (req.user?.type === "super_admin") return true;
@@ -390,6 +390,8 @@ export const updateAdjustment = async (req, res) => {
       box_uid: bodyBoxUid,
       update_action: bodyUpdateAction,
       update_qty: bodyUpdateQty,
+      erp_sync,
+      fyid,
       ...incoming
     } = req.body;
     const normalizedApproved = normalizeApprovedInput(approved);
@@ -657,8 +659,14 @@ export const updateAdjustment = async (req, res) => {
       details: fields,
     });
 
+    let erp = null;
+    if (fields.approved === true && erp_sync) {
+      const row = saved || updated;
+      erp = await pushErpStockAdjust({ docno: row?.packing_number, docdt: row?.doc_dt, qty: row?.qty, fyid, type: erp_sync });
+    }
+
     const [enriched] = await enrichStockAdjustmentListRows(saved ? [saved] : updated ? [updated] : []);
-    res.json({ success: true, data: enriched || saved || updated, message: "Adjustment updated" });
+    res.json({ success: true, data: enriched || saved || updated, message: "Adjustment updated", erp });
   } catch (err) {
     res.status(err.statusCode || 500).json({ success: false, message: err.message });
   }

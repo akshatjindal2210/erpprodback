@@ -18,7 +18,7 @@ const SEL = `
   e.rproc, e.nproc, e.opid, e.opname, e.qcid, e.qcname,
   e.machine, e.cavity, e.cycle,
   e.tqty, e.pqty, e.lqty, e.rqty, e.oqty, e.i4qty,
-  e.inbin, e.outbin, e.remark,
+  e.outbin, e.inbin, e.coildocnos, e.remark,
   e.userc, e.datec, e.usere, e.datee, e.usera, e.datea,
   m.macname AS machine_name, m.macno AS machine_no
 `;
@@ -120,6 +120,47 @@ async function fillMachineRates(row) {
   return row;
 }
 
+/** DB + API → deduped coil UID list. DB stores comma-separated TEXT in coildocnos. */
+export function parseCoilUidList(raw = {}) {
+  const out = [];
+  const push = (v) => {
+    const s = String(v ?? "").trim();
+    if (s) out.push(s);
+  };
+  const stored = raw?.coildocnos ?? raw?.coil_uids;
+  if (typeof stored === "string" && stored.trim()) {
+    const t = stored.trim();
+    if (t.startsWith("[") && t.endsWith("]")) {
+      try {
+        const p = JSON.parse(t);
+        if (Array.isArray(p)) for (const u of p) push(u);
+      } catch {
+        for (const part of t.split(",")) push(part);
+      }
+    } else {
+      for (const part of t.split(",")) push(part);
+    }
+  } else if (Array.isArray(stored)) {
+    for (const u of stored) push(typeof u === "string" ? u : u?.coil_no_uid);
+  }
+  if (Array.isArray(raw?.coildocnos)) for (const u of raw.coildocnos) push(u);
+  if (Array.isArray(raw?.coil_no_uids)) for (const u of raw.coil_no_uids) push(u);
+  if (Array.isArray(raw?.coils)) for (const c of raw.coils) push(typeof c === "string" ? c : c?.coil_no_uid);
+  push(raw.coil_no_uid ?? raw.coil);
+  return [...new Set(out)];
+}
+
+/** Persist one or many UIDs as comma-separated TEXT (no JSON). */
+export function serializeCoilUids(listOrRaw) {
+  const list = Array.isArray(listOrRaw) ? listOrRaw : parseCoilUidList(listOrRaw);
+  if (!list.length) return null;
+  return list.join(",");
+}
+
+function coilFieldsFromRaw(raw = {}) {
+  return { coildocnos: serializeCoilUids(raw) };
+}
+
 /**
  * Short DB names · accept legacy long aliases on write.
  * Prefer request aliases (prd_qty, …) over short cols so update merge
@@ -144,6 +185,7 @@ function normalizeRow(raw = {}) {
 
   const outbin = str(raw.outbin) || str(raw.bin) || null;
   const inbin = str(raw.inbin) || null;
+  const coils = coilFieldsFromRaw(raw);
 
   return {
     dept: deptCode(raw.dept ?? raw.department),
@@ -169,8 +211,9 @@ function normalizeRow(raw = {}) {
     rqty: rej,
     oqty: ok,
     i4qty: i4,
-    inbin,
     outbin,
+    inbin,
+    coildocnos: coils.coildocnos,
     remark: raw.remark != null ? str(raw.remark) : null,
   };
 }
@@ -227,8 +270,9 @@ function writeParams(row, user) {
     row.rqty || 0,
     row.oqty || 0,
     row.i4qty || 0,
-    row.inbin,
     row.outbin,
+    row.inbin,
+    row.coildocnos,
     row.remark,
     user || "system",
   ];
@@ -256,6 +300,16 @@ function withAliases(row) {
     ok_qty: row.oqty,
     i4qty: row.i4qty,
     industry40: row.i4qty,
+    coildocnos:
+      typeof row.coildocnos === "string"
+        ? row.coildocnos
+        : typeof row.coil_uids === "string"
+          ? row.coil_uids
+          : serializeCoilUids(row),
+    coil_no_uids: parseCoilUidList(row),
+    coil_no_uid: parseCoilUidList(row)[0] || null,
+    coil: parseCoilUidList(row)[0] || null,
+    coils: parseCoilUidList(row).map((coil_no_uid) => ({ coil_no_uid })),
     created_by: row.userc,
     created_at: row.datec,
     updated_by: row.usere,
@@ -357,14 +411,14 @@ export async function createEntry(raw = {}, user = "system", { client = null } =
        docdt, dept, pjobcardno, itemdcode, shift, starttime, endtime,
        rproc, nproc, opid, opname, qcid, qcname,
        machine, cavity, cycle,
-       tqty, pqty, lqty, rqty, oqty, i4qty, inbin, outbin, remark,
+       tqty, pqty, lqty, rqty, oqty, i4qty, outbin, inbin, coildocnos, remark,
        userc, datec, usera, datea
      ) VALUES (
        $1::date,$2::smallint,$3,$4::int,$5::smallint,$6::timestamp,$7::timestamp,
        $8::int,$9::int,$10,$11,$12,$13,
        $14::int,$15,$16::int,
-       $17,$18,$19,$20,$21,$22,$23,$24,$25,
-       $26,NOW(),$27,${autoApprove ? "NOW()" : "NULL"}
+       $17,$18,$19,$20,$21,$22,$23,$24,$25,$26,
+       $27,NOW(),$28,${autoApprove ? "NOW()" : "NULL"}
      ) RETURNING docno`,
     [...writeParams(row, user), autoApprove ? user || "system" : null]
   );
@@ -392,8 +446,10 @@ export async function updateEntry(docno, raw = {}, user = null, { client = null 
   if (!existing) return null;
 
   const fromFlow = raw.bin_flow && typeof raw.bin_flow === "object";
+  // Coil alias fields are derived from coildocnos — drop them so removed coils don't come back on merge.
+  const { coil_no_uids: _a, coil_no_uid: _b, coil: _c, coils: _d, ...base } = existing;
   const merged = {
-    ...existing,
+    ...base,
     ...raw,
     inbin: fromFlow
       ? raw.inbin ?? null
@@ -423,7 +479,7 @@ export async function updateEntry(docno, raw = {}, user = null, { client = null 
        opid=$11, opname=$12, qcid=$13, qcname=$14,
        machine=$15::int, cavity=$16, cycle=$17::int,
        tqty=$18, pqty=$19, lqty=$20, rqty=$21, oqty=$22, i4qty=$23,
-       inbin=$24, outbin=$25, remark=$26, usere=$27, datee=NOW()
+       outbin=$24, inbin=$25, coildocnos=$26, remark=$27, usere=$28, datee=NOW()
      WHERE docno=$1
      RETURNING docno`,
     params

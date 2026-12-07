@@ -6,17 +6,23 @@ import config from "../../../../../config/app/config.js";
 import dbQuery, { withTransaction } from "../../../../../config/db/db.js";
 import { ENGINEERING_TABLES as E, PRODUCTION_TABLES as T } from "../../../../../config/db/dbTables.js";
 import { findPrimeIdsByItems, loadStages, PROCESS_TYPE, resolveFinishPlanItemDcode, resolvePrimeItemDcode } from "../../../../engineering/modules/item-process/models/itemProcess.model.js";
-import { applyProdEntryLiveBins, listEntryBinLines, listEntryBinOptions, listLinkedSetupBins, reverseProdEntryLiveBins, scanBin, syncProdEntryLiveBins, verifyTrayLiveBalance } from "../../bin-manage/models/binManage.model.js";
+import { applyProdEntryLiveBins, assertTrayEligibleForPe, listEntryBinLines, listEntryBinOptions, listLinkedSetupBins, loadTrayForPePick, reverseProdEntryLiveBins, scanBin, syncProdEntryLiveBins, verifyTrayLiveBalance } from "../../bin-manage/models/binManage.model.js";
+import { assertEntryCoilAllowed, assertEntryCoilsAllowed, listEntryCoilOptions, scanEntryCoil } from "./entryCoil.service.js";
 import { hasPeCompletedJcPermission } from "../../../lib/utils/productionSpecialPermissions.js";
-import { getProductionPeLockI4Qty } from "../../../../core/configuration/models/appConfig.model.js";
+import { getProductionEnableDropdownSelect, getProductionPeLockI4Qty } from "../../../../core/configuration/models/appConfig.model.js";
 import { approveEntry, createEntry, deleteEntry, getEntry, isDocdtWithinDays, listEntries, updateEntry } from "../models/entry.model.js";
-import {
-  buildEntryActivityDetail,
-  entryToActivitySnap,
-  ENTRY_ACTIVITY_TYPES,
-} from "../models/entryActivityDetail.js";
+import { buildEntryActivityDetail, entryToActivitySnap, ENTRY_ACTIVITY_TYPES } from "../models/entryActivityDetail.js";
 
 export { verifyTrayLiveBalance };
+
+/** App-wide input methods (dropdown flag from ims_app_config). */
+export async function inputSettings() {
+  return {
+    data: {
+      enable_dropdown_select: await getProductionEnableDropdownSelect(),
+    },
+  };
+}
 
 function httpErr(status, message) {
   return Object.assign(new Error(message), { status });
@@ -304,7 +310,21 @@ export async function assertEntryJcAllowed(body = {}, user = null) {
 
 export async function scanEntryBin(body = {}) {
   const code = body.code ?? body.end_bin ?? body.raw;
-  return { data: await scanBin(code) };
+  const base = await scanBin(code);
+  const enriched = (await loadTrayForPePick(base.id)) || base;
+  const jc = body.jc ?? body.pjobcardno;
+  const role = body.role || body.target || "output";
+  const run_proc = Number(body.run_proc ?? body.rproc);
+  try {
+    assertTrayEligibleForPe(enriched, {
+      jc,
+      role,
+      run_proc: run_proc > 0 ? run_proc : null,
+    });
+  } catch (err) {
+    throw httpErr(err.statusCode || err.status || 409, err.message || "Bin does not match job card / process.");
+  }
+  return { data: enriched };
 }
 
 export async function linkedBins(body = {}) {
@@ -317,13 +337,35 @@ export async function linkedBins(body = {}) {
 }
 
 export async function binOptions(body = {}) {
+  const run = Number(body.run_proc ?? body.rproc);
   return listEntryBinOptions({
     pjobcardno: body.jc ?? body.pjobcardno,
     machine: body.machine ?? body.maccode,
     role: body.role || body.target || "output",
+    run_proc: run > 0 ? run : null,
     search: body.search,
     limit: body.limit,
   });
+}
+
+export async function coilOptions(body = {}, user = null) {
+  return listEntryCoilOptions(body, user);
+}
+
+export async function scanCoil(body = {}, user = null) {
+  const { data: coil } = await scanEntryCoil(body);
+  const jc = String(body.jc ?? body.pjobcardno ?? "").trim();
+  const excludeDocno = body.exclude_docno ?? body.docno ?? body.id;
+  await assertEntryCoilAllowed({ ...body, coil_no_uid: coil?.coil_no_uid, jc }, user, { excludeDocno });
+  const used = await listEntryCoilOptions(
+    { jc, search: coil?.coil_no_uid, exclude_docno: excludeDocno, pe_status: "pending", limit: 5 },
+    user
+  );
+  const hit = (used.data || []).find((r) => String(r.coil_no_uid).toLowerCase() === String(coil?.coil_no_uid).toLowerCase());
+  if (!hit?.coil_no_uid) {
+    throw httpErr(409, `Coil ${coil?.coil_no_uid || "unknown"} is not available for this entry (check JC or existing Production Entry link).`);
+  }
+  return { data: hit };
 }
 
 export async function entryBins(body = {}) {
@@ -353,6 +395,7 @@ export async function create(body = {}, ctx = {}) {
   const { actor = "user", permission = null, user = null } = ctx;
   assertDocdt(permission, body.docdt, "add");
   await assertEntryJcAllowed(body, user);
+  const coils = await assertEntryCoilsAllowed(body, user);
 
   if (await getProductionPeLockI4Qty()) {
     const i4 = Number(body.i4qty);
@@ -366,7 +409,14 @@ export async function create(body = {}, ctx = {}) {
 
   try {
     const { data, detail } = await withTransaction(async (client) => {
-      const data = await createEntry(body, actor, { client });
+      const data = await createEntry(
+        {
+          ...body,
+          ...(coils.coildocnos != null ? { coildocnos: coils.coildocnos } : {}),
+        },
+        actor,
+        { client }
+      );
       const entrydoc = data?.docno != null ? Number(data.docno) : null;
       if (flow) {
         await applyProdEntryLiveBins(flow, {
@@ -405,13 +455,29 @@ export async function create(body = {}, ctx = {}) {
  * Update entry. Qty/bin change with bin_flow → resync live tray + bin ledger.
  */
 export async function update(body = {}, ctx = {}) {
-  const { actor = "user", permission = null } = ctx;
+  const { actor = "user", permission = null, user = null } = ctx;
   const id = body.docno ?? body.id;
   const existing = await getEntry(id);
   if (!existing) throw httpErr(404, "Entry not found.");
 
   assertDocdt(permission, existing.docdt, "edit");
   if (body.docdt != null) assertDocdt(permission, body.docdt, "add");
+
+  const coilTouched =
+    body.coil_no_uid !== undefined ||
+    body.coil !== undefined ||
+    body.coil_no_uids !== undefined ||
+    body.coildocnos !== undefined ||
+    body.coil_uids !== undefined ||
+    body.coils !== undefined;
+  let coils = null;
+  if (coilTouched) {
+    coils = await assertEntryCoilsAllowed(
+      { ...body, jc: body.jc ?? body.pjobcardno ?? existing.pjobcardno },
+      user,
+      { excludeDocno: id }
+    );
+  }
 
   const flow = body.bin_flow && typeof body.bin_flow === "object" ? body.bin_flow : null;
   const hasPrevBins =
@@ -443,12 +509,9 @@ export async function update(body = {}, ctx = {}) {
         });
       }
 
-      const data = await updateEntry(
-        id,
-        { ...body, bin_flow: flow || undefined },
-        actor,
-        { client }
-      );
+      const patch = { ...body, bin_flow: flow || undefined };
+      if (coilTouched) patch.coildocnos = coils?.coildocnos ?? null;
+      const data = await updateEntry(id, patch, actor, { client });
       if (!data) throw httpErr(404, "Entry not found.");
 
       const prevSnap = entryToActivitySnap(locked);

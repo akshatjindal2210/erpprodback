@@ -7,7 +7,7 @@ import { dropColumnsIfExist } from "../../../../../../config/db/ensureDbColumns.
  * Live renames → migrations/v5.2.10/prodEntryTrayBinBackfill.js
  *
  * rproc/nproc · opid/opname · qcid/qcname · tqty/pqty/lqty/rqty/oqty · i4qty
- * audit: userc/datec · usere/datee · usera/datea
+ * outbin/inbin · coildocnos · remark · audit userc/datec …
  * delete = hard DELETE (activity_logs + prod_bin_tx_log for history)
  */
 
@@ -37,8 +37,9 @@ export async function createProdEntryTable() {
       rqty        NUMERIC(12,2) DEFAULT 0,
       oqty        NUMERIC(12,2) DEFAULT 0,
       i4qty       NUMERIC(12,2) DEFAULT 0,
-      inbin       TEXT,
       outbin      TEXT,
+      inbin       TEXT,
+      coildocnos  TEXT,
       remark      TEXT,
       userc       TEXT,
       datec       TIMESTAMP DEFAULT NOW(),

@@ -900,10 +900,8 @@ export const getShortageMasterList = async (req, res) => {
 };
 
 /**
- * POST /shortage/reject  { id, remarks? }
- *   remarks (optional) — appended to remarks JSON array (never overwrites history).
- * IMS cancels an entry that Production rejected (Action Pending → Rejected) → status 3 Cancelled.
- * Only an entry still in Rejected (status 2) can be cancelled here (else 409).
+ * POST /shortage/reject  { id, remarks? } — IMS cancels a Pending / Approved / Rejected entry (status ≤ 2).
+ * Accepted or already Cancelled → 409. Remarks are appended; approved_by / approved_at are kept if already set.
  */
 export const rejectShortage = async (req, res) => {
   try {
@@ -913,27 +911,20 @@ export const rejectShortage = async (req, res) => {
     const user = auditUserName(req) || "system";
     const existing = await findShortage({ id });
     if (!existing) return res.status(404).json({ success: false, message: "Not found" });
-    if (Number(existing.status) !== SHORTAGE_STATUS.REJECTED) {
-      return res.status(409).json({ success: false, message: "This entry is no longer Cancelled by Production. Please refresh the list." });
-    }
 
-    const remarkText = req.body?.remarks !== undefined ? String(req.body.remarks ?? "").trim() : "";
-    const nextRemarks = appendRemark(existing.remarks, {
-      remark: remarkText || latestRemarkText(existing.remarks) || "",
-      status: SHORTAGE_STATUS.CANCELLED,
-      by: user,
-    });
+    const remark = String(req.body?.remarks ?? "").trim() || latestRemarkText(existing.remarks);
+    const nextRemarks = appendRemark(existing.remarks, { remark, status: SHORTAGE_STATUS.CANCELLED, by: user });
 
     const [row] = await dbQuery(
       `UPDATE ${T.SHORTAGE} s
-       SET approved = true, approved_by = $2, approved_at = NOW(),
+       SET approved = true, approved_by = COALESCE(s.approved_by, $2), approved_at = COALESCE(s.approved_at, NOW()),
            status = $3, remarks = $4::jsonb
-       WHERE s.id = $1 AND s.is_deleted = false AND ${SHORTAGE_STATE_SQL.rejected}
+       WHERE s.id = $1 AND s.is_deleted = false AND s.status <= ${SHORTAGE_STATUS.REJECTED}
        RETURNING s.id, s.itemdcode, s.itemcode, s.qty, s.status, s.remarks`,
       [id, user, SHORTAGE_STATUS.CANCELLED, JSON.stringify(nextRemarks)]
     );
     if (!row) {
-      return res.status(409).json({ success: false, message: "This entry is no longer Cancelled by Production. Please refresh the list." });
+      return res.status(409).json({ success: false, message: "Only Pending, Approved or Rejected entries can be cancelled. Please refresh the list." });
     }
 
     const presented = presentShortageRow(row);

@@ -1771,6 +1771,109 @@ function peJoinFields(r = {}) {
   };
 }
 
+function jcNorm(v) {
+  return String(v ?? "")
+    .trim()
+    .replace(/^JC[\s\-]*/i, "")
+    .toUpperCase();
+}
+
+function trayQtyFromRow(row) {
+  if (row?.qty != null) return Math.max(0, Number(row.qty) || 0);
+  return Math.max(0, (Number(row?.aqty) || 0) - (Number(row?.mqty) || 0));
+}
+
+/**
+ * PE bin process gate:
+ * - Output → tray PE run_proc = current run_proc (vacant bins always OK).
+ * - Input  → tray stock > 0 and PE next_proc = current run_proc (prior step output).
+ */
+export function assertTrayEligibleForPe(tray, { jc = null, role = "output", run_proc = null } = {}) {
+  const wantJc = jcKey(jc);
+  const wantRole = String(role || "output").toLowerCase() === "input" ? "input" : "output";
+  const run = Number(run_proc);
+  const code = String(tray?.code || "").trim() || "Bin";
+  const trayJc = jcKey(tray?.pjobcardno);
+  const qty = trayQtyFromRow(tray);
+  const pe = peJoinFields(tray);
+  const trayRun = pe.run_proc;
+  const trayNext = pe.next_proc;
+
+  if (wantJc && trayJc && jcNorm(trayJc) !== jcNorm(wantJc)) {
+    throw httpError(409, `${code} is on JC ${trayJc} — not for ${wantJc}.`);
+  }
+
+  if (!(run > 0)) return;
+
+  if (wantRole === "input") {
+    if (!(qty > 0)) throw httpError(400, `${code} has no qty — cannot use as Input bin.`);
+    if (trayNext != null && trayNext > 0) {
+      if (trayNext !== run) {
+        throw httpError(
+          409,
+          `${code} stock is for next process ${trayNext}, not current run process ${run}. Pick the matching Input bin.`
+        );
+      }
+      return;
+    }
+    if (trayRun != null && trayRun > 0 && trayRun !== run) {
+      throw httpError(409, `${code} run process (${trayRun}) does not feed current process ${run}.`);
+    }
+    return;
+  }
+
+  // output
+  const vacant = !trayJc && !(qty > 0);
+  if (vacant) return;
+  if (!(qty > 0) && trayJc && wantJc && jcNorm(trayJc) === jcNorm(wantJc)) return;
+  if (trayRun != null && trayRun > 0 && trayRun !== run) {
+    throw httpError(
+      409,
+      `${code} is stamped for run process ${trayRun}, not ${run}. Pick a matching Output bin or a free bin.`
+    );
+  }
+}
+
+function trayPassesPeFilter(tray, { role = "output", run_proc = null } = {}) {
+  try {
+    assertTrayEligibleForPe(tray, { role, run_proc });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Tray row + run/next from first PE ref (picker + scan). */
+export async function loadTrayForPePick(id) {
+  const key = binId(id);
+  if (!key) return null;
+  const [row] = await dbQuery(
+    `SELECT t.id, t.code, t.type, t.status, t.pjobcardno, t.entrytype, t.ref, t.aqty, t.mqty, t.locid,
+            ${BIN_LIVE_QTY} AS qty,
+            (${BIN_OCCUPIED}) AS occupied,
+            ${LIVE_PE_SELECT}
+     FROM ${TM} t
+     ${LIVE_PE_JOINS}
+     WHERE t.id = $1 AND ${ACTIVE_BIN}`,
+    [key]
+  );
+  if (!row) return null;
+  const qty = Math.max(0, Number(row.qty) || 0);
+  return {
+    id: Number(row.id),
+    code: row.code,
+    type: row.type,
+    pjobcardno: row.pjobcardno || null,
+    entrytype: row.entrytype ? String(row.entrytype).trim() : null,
+    ref: row.ref != null && String(row.ref).trim() ? String(row.ref).trim() : null,
+    aqty: Number(row.aqty) || 0,
+    mqty: Number(row.mqty) || 0,
+    qty,
+    occupied: row.occupied === true || row.occupied === "t" || Boolean(row.pjobcardno) || qty > 0,
+    ...peJoinFields(row),
+  };
+}
+
 /**
  * Entry picker candidates: same JC · machine setup · free.
  * role=output → free or same JC (top-up); role=input → same JC with stock preferred.
@@ -1779,6 +1882,7 @@ export async function listEntryBinOptions({
   pjobcardno = null,
   machine = null,
   role = "output",
+  run_proc = null,
   search = null,
   limit = 80,
 } = {}) {
@@ -1822,15 +1926,21 @@ export async function listEntryBinOptions({
       occupied,
       group,
       label: `${code} · ${tag}`,
+      ...peJoinFields(row),
     });
   };
+
+  const runProc = Number(run_proc) > 0 ? Number(run_proc) : null;
+  const peFilter = { role: want, run_proc: runProc, jc };
 
   if (jc) {
     const same = await dbQuery(
       `SELECT t.id, t.code, t.pjobcardno, t.aqty, t.mqty, t.locid,
               ${BIN_LIVE_QTY} AS qty,
-              (${BIN_OCCUPIED}) AS occupied
+              (${BIN_OCCUPIED}) AS occupied,
+              ${LIVE_PE_SELECT}
        FROM ${TM} t
+       ${LIVE_PE_JOINS}
        WHERE ${ACTIVE_BIN} AND t.pjobcardno = $1
        ORDER BY ${BIN_LIVE_QTY} DESC, ${CODE_NATURAL_ORDER}
        LIMIT $2`,
@@ -1838,15 +1948,21 @@ export async function listEntryBinOptions({
     );
     for (const r of same || []) {
       if (want === "input" && !(Number(r.qty) > 0) && !(r.pjobcardno)) continue;
+      if (!trayPassesPeFilter({ ...r, qty: Number(r.qty) || 0, ...peJoinFields(r) }, peFilter)) continue;
       push(r, "same_jc");
     }
 
     const linked = await listLinkedSetupBins({ pjobcardno: jc, machine: mac });
-    for (const b of linked.ends || []) push(b, mac ? "machine" : "same_jc");
-    for (const b of linked.starts || []) push(b, mac ? "machine" : "same_jc");
+    const pushLinked = (b) => {
+      if (!b?.id) return;
+      if (!trayPassesPeFilter({ ...b, qty: trayQtyFromRow(b), ...peJoinFields(b) }, peFilter)) return;
+      push(b, mac ? "machine" : "same_jc");
+    };
+    for (const b of linked.ends || []) pushLinked(b);
+    for (const b of linked.starts || []) pushLinked(b);
     for (const p of linked.pairs || []) {
-      if (p.start) push(p.start, mac ? "machine" : "same_jc");
-      if (p.end) push(p.end, mac ? "machine" : "same_jc");
+      if (p.start) pushLinked(p.start);
+      if (p.end) pushLinked(p.end);
     }
   }
 
@@ -1873,8 +1989,10 @@ export async function listEntryBinOptions({
     const found = await dbQuery(
       `SELECT t.id, t.code, t.pjobcardno, t.aqty, t.mqty, t.locid,
               ${BIN_LIVE_QTY} AS qty,
-              (${BIN_OCCUPIED}) AS occupied
+              (${BIN_OCCUPIED}) AS occupied,
+              ${LIVE_PE_SELECT}
        FROM ${TM} t
+       ${LIVE_PE_JOINS}
        WHERE ${ACTIVE_BIN}
          AND (t.code ILIKE $1 OR t.pjobcardno ILIKE $1 OR t.id::text ILIKE $1)
        ORDER BY ${CODE_NATURAL_ORDER}
@@ -1884,6 +2002,7 @@ export async function listEntryBinOptions({
     for (const r of found || []) {
       const live = Number(r.qty) || 0;
       const group = jc && jcKey(r.pjobcardno) === jc ? "same_jc" : live > 0 ? "same_jc" : "free";
+      if (group !== "free" && !trayPassesPeFilter({ ...r, qty: live, ...peJoinFields(r) }, peFilter)) continue;
       push(r, group);
     }
   }

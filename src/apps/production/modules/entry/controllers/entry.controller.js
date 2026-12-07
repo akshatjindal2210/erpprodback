@@ -106,6 +106,33 @@ export async function listProductionEntryBinOptions(req, res) {
   }
 }
 
+export async function getProductionEntryInputSettings(req, res) {
+  try {
+    const result = await entry.inputSettings();
+    return res.json({ success: true, ...result });
+  } catch (err) {
+    return fail(res, err, "Unable to load input settings.");
+  }
+}
+
+export async function listProductionEntryCoilOptions(req, res) {
+  try {
+    const result = await entry.coilOptions(req.body || {}, req.user || null);
+    return res.json({ success: true, ...result });
+  } catch (err) {
+    return fail(res, err, "Unable to load coil options.");
+  }
+}
+
+export async function scanProductionEntryCoil(req, res) {
+  try {
+    const result = await entry.scanCoil(req.body || {}, req.user || null);
+    return res.json({ success: true, ...result });
+  } catch (err) {
+    return fail(res, err, "Coil scan failed.");
+  }
+}
+
 export async function listProductionEntryBins(req, res) {
   try {
     const result = await entry.entryBins(req.body || {});

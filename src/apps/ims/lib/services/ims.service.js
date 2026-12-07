@@ -21,6 +21,25 @@ function normalizeImsFilter(filter) {
   return trimmed;
 }
 
+/**
+ * Not production: ERP add / edit / delete is only printed, never sent (fetch still works).
+ * Returns a fake success when blocked, otherwise null.
+ */
+function skipWriteIfNotProduction(requestedData, filter) {
+  if (config.node_env === "production") return null;
+
+  const type = String(filter?.type ?? "").toLowerCase();
+  const isWriteData = ["stockadjust", "schedule_save", "changepass"].includes(requestedData);
+  const isWriteType = ["add", "update", "delete"].includes(type);
+
+  if (isWriteData || isWriteType) {
+    const { password, oldpassword, ...safe } = filter ?? {};
+    console.log(`[erp] ${requestedData} (not production, NOT sent)`, safe);
+    return { success: true, records: [], message: "Not production: logged to console only." };
+  }
+  return null;
+}
+
 async function imsPostJsonBody(requestedData, filter, timeoutMs) {
   const controller = new AbortController();
   const waitMs = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0
@@ -62,6 +81,7 @@ async function readJsonResponse(response) {
  * @returns {Promise<any[]>} IMS records[], or [] if IMS is down / error (does not throw).
  */
 export const fetchFromIMS = async (requestedData, filter = null, options = {}) => {
+  if (skipWriteIfNotProduction(requestedData, filter)) return [];
   try {
     const response = await imsPostJsonBody(requestedData, filter, options?.timeoutMs);
     const { json } = await readJsonResponse(response);
@@ -88,6 +108,8 @@ export const fetchFromIMS = async (requestedData, filter = null, options = {}) =
 
 /** Full IMS JSON — never throws; network errors → { success: false, records: [] }. */
 export const fetchImsDataRaw = async (requestedData, filter = null, options = {}) => {
+  const skipped = skipWriteIfNotProduction(requestedData, filter);
+  if (skipped) return skipped;
   try {
     const response = await imsPostJsonBody(requestedData, filter, options?.timeoutMs);
     const { ok, json } = await readJsonResponse(response);
@@ -116,6 +138,13 @@ export const fetchImsDataRaw = async (requestedData, filter = null, options = {}
   }
 };
 
+
+/** ERP stockadjust. Not production → fetchImsDataRaw only logs it (see skipWriteIfNotProduction). */
+export const pushErpStockAdjust = async ({ docno, docdt, qty, fyid, type = 1 }) => {
+  const filter = { docno: Number(docno), docdt, qty, fyid: Number(fyid), type };
+  if (!(filter.docno > 0) || !docdt || !(filter.fyid > 0)) return { success: false, message: "Packing, date or FY missing." };
+  return fetchImsDataRaw("stockadjust", filter);
+};
 
 const IMS_PACK_DOC_MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 

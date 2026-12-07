@@ -1,11 +1,22 @@
-import dbQuery from "../../../../../config/db/db.js";
+import dbQuery, { withTransaction } from "../../../../../config/db/db.js";
 import { ENGINEERING_TABLES as E } from "../../../../../config/db/dbTables.js";
 import { canonicalCode } from "../../../../ims/lib/utils/erp-api/lookup/imsLookup.js";
-import { fgLabelMap } from "../utils/erpItems.js";
+import { resolvePrimeItemDcode } from "../../../../engineering/modules/item-process/models/itemProcess.model.js";
+import { fgLabelMap, resolveProductionSnapshot } from "../utils/erpItems.js";
 import { enrichProductionRow } from "../utils/productionRmHelpers.js";
 
-/** RM Store reads Item RM from Engineering. Writes stay on the Engineering screens. */
+/**
+ * Item RM lives on Engineering `eng_item_process.rm_items` (one row per prime item).
+ * RM Store writes `rm_items` + the row approval (is_approved / approved_by / approved_at, shared with the process);
+ * process columns are never touched.
+ */
 const TBL = E.ITEM_PROCESS;
+
+function httpError(statusCode, message) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+}
 
 const SELECT_COLS = `
   item_dcode,
@@ -230,4 +241,92 @@ export async function findApprovedProductionRowsLite() {
     `SELECT item_dcode, rm_items FROM ${TBL} WHERE is_deleted = false AND is_approved = true AND ${HAS_RM}`
   );
   return attachFgLabels(rows);
+}
+
+const rmDcodes = (list) => (Array.isArray(list) ? list : []).map((r) => Number(r?.rm_item_dcode)).filter((n) => n > 0);
+
+/**
+ * Item RM write — changes `rm_items` and the row approval (is_approved / approved_by / approved_at).
+ * Approval is one flag per item row, shared with the Engineering process. Process columns are never touched.
+ * `approval` = { approved, approved_by, approved_at } from applyApprovalWorkflow (pending when not approved).
+ * @returns {{ changed: boolean }}
+ */
+export async function saveProductionRm({ item_dcode, rm_items, user, allowUpdate = true, approval = {} }) {
+  const dcode = Number(item_dcode);
+  if (!(dcode > 0)) throw httpError(400, "Select a production item.");
+  if ((await resolvePrimeItemDcode(dcode)) !== dcode) {
+    throw httpError(400, "This is a finish item. Select its prime item.");
+  }
+  const ids = [...new Set((Array.isArray(rm_items) ? rm_items : []).map((r) => Number(r?.rm_item_dcode ?? r)).filter((n) => n > 0))];
+  const { rm_items: rm } = await resolveProductionSnapshot(dcode, ids);
+  const ok = approval?.approved === true;
+  const approvedBy = ok ? approval.approved_by ?? user : null;
+  const approvedAt = ok ? approval.approved_at ?? new Date() : null;
+
+  return withTransaction(async (client) => {
+    const { rows } = await client.query(`SELECT rm_items, is_deleted FROM ${TBL} WHERE item_dcode = $1 FOR UPDATE`, [dcode]);
+    const alive = rows[0] && rows[0].is_deleted !== true;
+    const prev = alive ? rmDcodes(rows[0].rm_items) : [];
+    if (!allowUpdate && prev.length) throw httpError(409, "RM already mapped.");
+    if (allowUpdate && !prev.length) throw httpError(404, "RM mapping not found. Use New to add it.");
+
+    const json = JSON.stringify(rm);
+    if (alive) {
+      if (prev.length && prev.join() === rmDcodes(rm).join()) return { changed: false };
+      await client.query(
+        `UPDATE ${TBL}
+         SET rm_items = $2::jsonb, updated_by = $3, updated_at = NOW(),
+             is_approved = $4, approved_by = $5, approved_at = $6
+         WHERE item_dcode = $1`,
+        [dcode, json, user, ok, approvedBy, approvedAt]
+      );
+    } else {
+      await client.query(
+        `INSERT INTO ${TBL} (item_dcode, rm_items, created_by, is_approved, approved_by, approved_at)
+         VALUES ($1, $2::jsonb, $3, $4, $5, $6)
+         ON CONFLICT (item_dcode) DO UPDATE SET
+           rm_items = EXCLUDED.rm_items, is_deleted = false, deleted_by = NULL, deleted_at = NULL,
+           created_by = EXCLUDED.created_by, created_at = NOW(),
+           is_approved = EXCLUDED.is_approved, approved_by = EXCLUDED.approved_by,
+           approved_at = EXCLUDED.approved_at`,
+        [dcode, json, user, ok, approvedBy, approvedAt]
+      );
+    }
+    return { changed: true };
+  });
+}
+
+/** Authorize / un-authorize the RM list only (no RM change). */
+export async function setProductionRmApproval({ item_dcode, fields }) {
+  const ok = fields?.approved === true;
+  const [row] = await dbQuery(
+    `UPDATE ${TBL}
+     SET is_approved = $2, approved_by = $3, approved_at = $4
+     WHERE item_dcode = $1 AND is_deleted = false AND ${HAS_RM}
+     RETURNING item_dcode`,
+    [Number(item_dcode), ok, ok ? fields.approved_by ?? null : null, ok ? fields.approved_at ?? new Date() : null]
+  );
+  if (!row) throw httpError(404, "RM mapping not found.");
+  return { item_dcode: Number(item_dcode) };
+}
+
+/**
+ * Clear the RM list. If the item has no Engineering process, the row is soft-deleted (item is blank again,
+ * so New works). Otherwise only the RM list is cleared and the process stays.
+ */
+export async function deleteProductionRm({ item_dcode, user }) {
+  const [row] = await dbQuery(
+    `UPDATE ${TBL}
+     SET rm_items = '[]'::jsonb,
+         is_deleted = (prime_process IS NULL AND finish_process IS NULL),
+         deleted_by = CASE WHEN prime_process IS NULL AND finish_process IS NULL THEN $2 ELSE deleted_by END,
+         deleted_at = CASE WHEN prime_process IS NULL AND finish_process IS NULL THEN NOW() ELSE deleted_at END,
+         is_approved = CASE WHEN prime_process IS NULL AND finish_process IS NULL THEN false ELSE is_approved END,
+         approved_by = CASE WHEN prime_process IS NULL AND finish_process IS NULL THEN NULL ELSE approved_by END,
+         approved_at = CASE WHEN prime_process IS NULL AND finish_process IS NULL THEN NULL ELSE approved_at END
+     WHERE item_dcode = $1 AND is_deleted = false AND ${HAS_RM} RETURNING item_dcode`,
+    [Number(item_dcode), user ?? null]
+  );
+  if (!row) throw httpError(404, "RM mapping not found.");
+  return { item_dcode: Number(item_dcode) };
 }

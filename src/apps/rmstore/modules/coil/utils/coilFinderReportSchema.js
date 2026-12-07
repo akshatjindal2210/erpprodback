@@ -253,7 +253,7 @@ export const COIL_DETAIL_FIELDS = [
   },
   {
     key: "reason",
-    label: "Reason",
+    label: "Reject Reason",
     get: (c) => String(c?.report_reason || "").trim() || null,
   },
   // { key: "qc_id", label: "QC ID", get: (c) => (c.qc_uid != null ? `QC-${c.qc_uid}` : null) },

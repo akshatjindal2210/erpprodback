@@ -20,7 +20,7 @@ async function toViews(rows, type) {
 
   const [primeIdByItem, rmMapByPrime, primeStageMap, fgStageMap] = await Promise.all([
     findPrimeIdsByItems(primeItems, { approvedOnly: false }),
-    planRmByPrimeItems(primeItems, rmMap, { storeFallback: true }),
+    planRmByPrimeItems(primeItems),
     loadStages(type === PROCESS_TYPE.PRIME ? rowDcodes : primeDcodes, PROCESS_TYPE.PRIME),
     type === PROCESS_TYPE.FG ? loadStages(rowDcodes, PROCESS_TYPE.FG) : Promise.resolve(new Map()),
   ]);

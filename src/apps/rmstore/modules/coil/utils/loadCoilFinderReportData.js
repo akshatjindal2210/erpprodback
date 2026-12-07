@@ -291,15 +291,9 @@ async function loadIprRejectionDocs(coil) {
   return { docs, reason: String(ipr.reason || "").trim() || null };
 }
 
-/** First non-empty: IPR → rejection register → QC failure_reason. */
-function pickReportReason(coil, qcChecks = [], iprReason = null) {
-  const qc = (qcChecks || []).find((c) => String(c?.failure_reason || "").trim());
-  return (
-    String(iprReason || "").trim() ||
-    String(coil?.rejection_reason || "").trim() ||
-    String(qc?.failure_reason || "").trim() ||
-    null
-  );
+/** Reject reason only: IPR rejection → rejection register. QC failure reasons are not used. */
+function pickReportReason(coil, iprReason = null) {
+  return String(iprReason || "").trim() || String(coil?.rejection_reason || "").trim() || null;
 }
 
 /**
@@ -343,7 +337,7 @@ export async function loadCoilFinderReportData(coil_no_uid, existingCoil = null)
   ]);
   const coilForDetails = {
     ...attachReportQtyCoils(coil, qcChecks),
-    report_reason: pickReportReason(coil, qcChecks, iprPack.reason),
+    report_reason: pickReportReason(coil, iprPack.reason),
   };
   const details = buildCoilDetailRows(coilForDetails);
   const documents = [...(iprPack.docs || []), ...collectQcDocuments(qcChecks), ...stickerDocs];

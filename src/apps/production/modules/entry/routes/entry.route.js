@@ -6,8 +6,10 @@ import express from "express";
 import { authenticate } from "../../../../core/lib/middleware/auth.js";
 import { accessControl } from "../../../../core/lib/middleware/accessControl.js";
 import { getPlanningEmployeesHelper, getPlanningShiftOp, getPlanningShifts } from "../../plan/controllers/plan.controller.js";
-import { approveProductionEntry, createProductionEntry, deleteProductionEntry, getProductionEntry, getProductionEntryIndustry40Qty, getProductionEntryJcPlan, listProductionEntries, listProductionEntryBinOptions, listProductionEntryBins, listProductionEntryJcsByMachine,
-  listProductionEntryLinkedBins, listProductionEntryRunningJcs, scanProductionEntryBin, updateProductionEntry } from "../controllers/entry.controller.js";
+import { approveProductionEntry, createProductionEntry, deleteProductionEntry, getProductionEntry, getProductionEntryIndustry40Qty, getProductionEntryInputSettings, getProductionEntryJcPlan, listProductionEntries,
+  listProductionEntryBinOptions, listProductionEntryBins, listProductionEntryCoilOptions, listProductionEntryJcsByMachine, listProductionEntryLinkedBins, listProductionEntryRunningJcs, scanProductionEntryBin, 
+  scanProductionEntryCoil, updateProductionEntry,
+} from "../controllers/entry.controller.js";
 
 const router = express.Router();
 const MOD = "production_entry";
@@ -25,6 +27,9 @@ router.post("/jcs-by-machine", authenticate, accessControl(MOD, "view"), listPro
 router.post("/bin-scan", authenticate, accessControl(MOD, "view"), scanProductionEntryBin);
 router.post("/linked-bins", authenticate, accessControl(MOD, "view"), listProductionEntryLinkedBins);
 router.post("/bin-options", authenticate, accessControl(MOD, "view"), listProductionEntryBinOptions);
+router.post("/input-settings", authenticate, accessControl(MOD, "view"), getProductionEntryInputSettings);
+router.post("/coil-options", authenticate, accessControl(MOD, "view"), listProductionEntryCoilOptions);
+router.post("/coil-scan", authenticate, accessControl(MOD, "view"), scanProductionEntryCoil);
 router.post("/bins", authenticate, accessControl(MOD, "view"), listProductionEntryBins);
 router.post("/i4qty", authenticate, accessControl(MOD, "view"), getProductionEntryIndustry40Qty);
 

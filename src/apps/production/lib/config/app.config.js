@@ -10,6 +10,7 @@ export const PRODUCTION_APP_CONFIG_KEYS = Object.freeze({
   COMPLETE_QTY_GATE_ENABLED: "production_complete_qty_gate_enabled",
   COMPLETE_QTY_TOLERANCE_PCT: "production_complete_qty_tolerance_pct",
   PE_LOCK_I4_QTY: "production_pe_lock_i4_qty",
+  ENABLE_DROPDOWN_SELECT: "enable_dropdown_select",
 });
 
 export const PRODUCTION_APP_CONFIG_SECTION = Object.freeze({
@@ -69,6 +70,15 @@ export const PRODUCTION_APP_CONFIG_DEFINITIONS = Object.freeze([
     value_type: "boolean",
     description: "On = I4 qty locks Total Production. Off = still editable.",
   },
+  {
+    key: PRODUCTION_APP_CONFIG_KEYS.ENABLE_DROPDOWN_SELECT,
+    scope,
+    section,
+    label: "PE — dropdown select",
+    value_type: "boolean",
+    description:
+      "On = searchable dropdown plus scan and type where enabled on device. Off = hide dropdown; scan and type only.",
+  },
 ]);
 
 export const PRODUCTION_APP_CONFIG_SEEDS = Object.freeze({
@@ -77,4 +87,5 @@ export const PRODUCTION_APP_CONFIG_SEEDS = Object.freeze({
   [PRODUCTION_APP_CONFIG_KEYS.COMPLETE_QTY_GATE_ENABLED]: "false",
   [PRODUCTION_APP_CONFIG_KEYS.COMPLETE_QTY_TOLERANCE_PCT]: "1",
   [PRODUCTION_APP_CONFIG_KEYS.PE_LOCK_I4_QTY]: "false",
+  [PRODUCTION_APP_CONFIG_KEYS.ENABLE_DROPDOWN_SELECT]: "false",
 });

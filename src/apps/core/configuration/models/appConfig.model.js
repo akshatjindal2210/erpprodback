@@ -204,6 +204,17 @@ export async function getProductionPeLockI4Qty() {
   }
 }
 
+export async function getProductionEnableDropdownSelect() {
+  try {
+    return (
+      String((await getAppConfigValue(PRODUCTION_APP_CONFIG_KEYS.ENABLE_DROPDOWN_SELECT)) ?? "").toLowerCase() ===
+      "true"
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** JC Complete — ±% of plan qty when prod_entry exists (only if gate enabled). Default 1. */
 export async function getProductionCompleteQtyTolerancePct() {
   try {

@@ -1,6 +1,6 @@
 import { findErpStockComparisonReport } from "../utils/list/erpStockComparisonList.js";
 import { extractListParams } from "../../../../core/lib/utils/query/queryHelper.js";
-import { fetchImsDataRaw } from "../../../lib/services/ims.service.js";
+import { fetchImsDataRaw, pushErpStockAdjust } from "../../../lib/services/ims.service.js";
 
 export const getErpStockComparisonReport = async (req, res) => {
   try {
@@ -50,7 +50,7 @@ export const adjustErpStockMismatch = async (req, res) => {
     if (parsed.error) {
       return res.status(400).json({ success: false, message: parsed.error });
     }
-    const json = await fetchImsDataRaw("stockadjust", { ...parsed, type: 1 });
+    const json = await pushErpStockAdjust({ ...parsed, type: 1 });
     if (!json?.success) {
       return res.status(502).json({ success: false, message: json?.message || "Stock adjust failed." });
     }
@@ -76,7 +76,7 @@ export const adjustErpStockMismatch2 = async (req, res) => {
       return res.status(400).json({ success: false, message: parsed.error });
     }
 
-    const json = await fetchImsDataRaw("stockadjust", { ...parsed, type: 2 });
+    const json = await pushErpStockAdjust({ ...parsed, type: 2 });
     if (!json?.success) {
       return res.status(502).json({ success: false, message: json?.message || "Stock adjust failed." });
     }

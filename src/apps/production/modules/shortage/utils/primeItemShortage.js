@@ -408,8 +408,7 @@ export async function attachRmWireFromPrimeProcess(groups = [], { wireList = fal
   if (wireList) {
     [rmMap, defaultRmByPrime] = await Promise.all([
       rmItemMap(),
-      // Eng `rm_items` first; old master only if eng empty (same as Item RM Store).
-      planRmByPrimeItems(keys, null, { storeFallback: true }),
+      planRmByPrimeItems(keys),
     ]);
   }
 
@@ -447,7 +446,7 @@ export async function attachRmWireFromPrimeProcess(groups = [], { wireList = fal
 
 /**
  * Shortage / Maintain JC list: RM wire from Engineering `eng_item_process.rm_items`
- * (storeFallback = old master only when eng empty — same as Item RM Store).
+ * (same source as Item RM Master in RM Store).
  */
 /** @param setRmFlag — when false, only `rm_wire_items` + `production_rm` (Job Card drawer); leaves `rm` for process attach. */
 export async function attachRmWireFromProduction(groups = [], { wireList = true, setRmFlag = true } = {}) {
@@ -456,7 +455,7 @@ export async function attachRmWireFromProduction(groups = [], { wireList = true,
   const keys = [...new Set(groups.map((g) => Number(g.prime_key)).filter(Boolean))];
   if (!keys.length) return;
 
-  const byPrime = await planRmByPrimeItems(keys, null, { storeFallback: true });
+  const byPrime = await planRmByPrimeItems(keys);
   const rmMap = wireList ? await rmItemMap() : null;
 
   for (const g of groups) {
@@ -568,7 +567,7 @@ export async function attachRmRequiredAvailable(rows = []) {
     if (needEng.length) {
       const primeKeys = uniqPositiveInts(needEng.map(primeKeyOfRow));
       const engByPrime = primeKeys.length
-        ? await planRmByPrimeItems(primeKeys, null, { storeFallback: true })
+        ? await planRmByPrimeItems(primeKeys)
         : new Map();
       for (const row of needEng) {
         const eng = engByPrime.get(primeKeyOfRow(row)) || [];

@@ -827,7 +827,7 @@ export const findIssuedQtyByJobCards = async (jobCardNos = [], { excludeIssueUid
                   THEN (NULLIF(TRIM(c->>'remaining_qty'), ''))::float8
                 WHEN ipr.type = 'reassign' OR c->>'reassign' = 'true'
                   THEN COALESCE((NULLIF(TRIM(c->>'qty'), ''))::float8, 0)
-                WHEN ipr.type = 'return'
+                WHEN ipr.type IN ('consume', 'return')
                   THEN COALESCE((NULLIF(TRIM(c->>'qty'), ''))::float8, (NULLIF(TRIM(c->>'original_qty'), ''))::float8, 0)
                 ELSE 0
               END AS balance_qty
