@@ -190,7 +190,11 @@ function itemProcessController(type) {
     try {
       const id = Number(req.body?.id);
       if (!id) return res.status(400).json({ success: false, message: "id is required." });
-      const [existing] = await findPlans({ type, id });
+      let [existing] = await findPlans({ type, id });
+      if (!existing && isPrime) {
+        const eng = await getEngRow(id);
+        if (eng) existing = { item_dcode: Number(eng.item_dcode), rm_items: eng.rm_items, process: null };
+      }
       const user = auditUserName(req);
       await (isPrime ? deletePrime({ id, user }) : deleteFg({ id, user }));
       log(req, "delete", id, { item_dcode: existing?.item_dcode ?? null }, existing);

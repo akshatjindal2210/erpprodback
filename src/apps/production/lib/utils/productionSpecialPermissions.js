@@ -37,7 +37,12 @@ export function hasCalendarMpTodayPermission(user) {
   return Boolean(perms?.calendar_mp_today);
 }
 
-/** Special: Production Entry on last completed JC. Super admin always. */
+/**
+ * Special: last completed JC on Production Entry (green).
+ *   · super_admin
+ *   · pe_completed_jc
+ * Normal Add = running JC only. Special = running + last completed.
+ */
 export function hasPeCompletedJcPermission(user) {
   if (isProductionSuperAdminUser(user)) return true;
   const perms = parseProductionSpecialPermissions(user);

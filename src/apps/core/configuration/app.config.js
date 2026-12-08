@@ -11,8 +11,28 @@ export const CORE_APP_CONFIG_KEYS = Object.freeze({
   COMPANY_GSTIN: "company_gstin",
   COMPANY_STATE: "company_state",
   COMPANY_PINCODE: "company_pincode",
+  /** Company operating day start (HH:mm). Any clock you set; times before it = night out. */
+  DAY_START: "day_start",
   DYNAMIC_SHORTCUTS: "dynamic_shortcuts",
 });
+
+/** Default only — change here if seed default must move. Runtime value is whatever is saved in config. */
+export const DEFAULT_DAY_START = "07:00";
+
+/**
+ * Normalize day-start input → HH:mm.
+ * Accepts `7`, `8`, `8:30`, `08:30`, `8:30:00` — any hour/minute the company chooses.
+ */
+export function normalizeDayStartHm(raw) {
+  const s = String(raw ?? "").trim();
+  if (!s) return null;
+  const m = s.match(/^(\d{1,2})(?::(\d{1,2}))?(?::\d{1,2})?$/);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = m[2] != null && m[2] !== "" ? Number(m[2]) : 0;
+  if (!Number.isFinite(h) || !Number.isFinite(min) || h > 23 || min > 59) return null;
+  return `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
+}
 
 export const CORE_APP_CONFIG_SECTIONS = Object.freeze([
   {
@@ -20,6 +40,12 @@ export const CORE_APP_CONFIG_SECTIONS = Object.freeze([
     scope: "global",
     title: "Company details",
     description: "Shown on stickers and shared across apps.",
+  },
+  {
+    id: "shifts",
+    scope: "global",
+    title: "Shift / day start",
+    description: "What time does the day start?",
   },
   {
     id: "shortcut",
@@ -87,6 +113,14 @@ export const CORE_APP_CONFIG_DEFINITIONS = Object.freeze([
     description: "Optional. Printed only if filled.",
   },
   {
+    key: CORE_APP_CONFIG_KEYS.DAY_START,
+    scope: "global",
+    section: "shifts",
+    label: "Day start",
+    value_type: "time",
+    description: "Example: 8:00. Before this time is still night, not the start of the day.",
+  },
+  {
     key: CORE_APP_CONFIG_KEYS.DYNAMIC_SHORTCUTS,
     scope: "global",
     section: "shortcut",
@@ -104,4 +138,5 @@ export const CORE_APP_CONFIG_SEEDS = Object.freeze({
   [CORE_APP_CONFIG_KEYS.COMPANY_GSTIN]: "",
   [CORE_APP_CONFIG_KEYS.COMPANY_STATE]: "Haryana",
   [CORE_APP_CONFIG_KEYS.COMPANY_PINCODE]: "121005",
+  [CORE_APP_CONFIG_KEYS.DAY_START]: DEFAULT_DAY_START,
 });

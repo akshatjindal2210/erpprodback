@@ -407,19 +407,16 @@ async function upsertPlan(client, { type, item_dcode, process, rm_items = [], us
   const alive = row && row.is_deleted !== true;
   const already = alive && hasPlan(row, type);
 
-  // Add is only for a blank prime item. An RM-only row (RM mapped in RM Store) is filled via Edit.
-  if (!allowUpdate && type === PROCESS_TYPE.PRIME && alive && !already && rmObjectsFrom({ rm_items: row.rm_items }).length) {
-    throw httpError(409, "RM already mapped.");
-  }
-
   const insertRace = (err) => {
     if (err?.code === "23505") throw httpError(409, "This item was just saved by another request. Refresh and try again.");
     throw err;
   };
 
-  // Save/edit always resets row approval → Pending (single outer columns).
+  // Existing process: Edit may replace it. Add never overwrites (any role).
   if (already) {
-    if (!allowUpdate) throw httpError(409, "This item already has a process.");
+    if (!allowUpdate) {
+      throw httpError(409, type === PROCESS_TYPE.PRIME ? "Prime already exists." : "Finish already exists.");
+    }
     if (type === PROCESS_TYPE.PRIME) {
       await client.query(
         `UPDATE ${IP}
@@ -442,21 +439,49 @@ async function upsertPlan(client, { type, item_dcode, process, rm_items = [], us
     return { id: Number(item_dcode), created: false };
   }
 
-  // RM-only row: first process save via Edit; else create must insert
+  // No process yet: Add fills only the blank process column (existing RM stays untouched).
   if (allowUpdate && !(row && alive)) throw httpError(404, "Process not found. Use Add to create it.");
 
   if (row) {
     if (type === PROCESS_TYPE.PRIME) {
-      await client.query(
+      const keepRm = rmObjectsFrom({ rm_items: row.rm_items }).length > 0;
+      // Add + existing RM: write prime_process only (never update RM).
+      if (!allowUpdate && keepRm) {
+        const { rowCount } = await client.query(
+          `UPDATE ${IP}
+           SET prime_process = $2::jsonb,
+               is_deleted = false, deleted_by = NULL, deleted_at = NULL,
+               created_by = COALESCE(created_by, $3),
+               updated_by = $3, updated_at = NOW(),
+               is_approved = false, approved_by = NULL, approved_at = NULL
+           WHERE item_dcode = $1 AND prime_process IS NULL`,
+          [item_dcode, json, user]
+        );
+        if (!rowCount) throw httpError(409, "Prime already exists.");
+      } else {
+        await client.query(
+          `UPDATE ${IP}
+           SET prime_process = $2::jsonb, rm_items = $3::jsonb,
+               is_deleted = false, deleted_by = NULL, deleted_at = NULL,
+               created_by = COALESCE(created_by, $4),
+               updated_by = $4, updated_at = NOW(),
+               is_approved = false, approved_by = NULL, approved_at = NULL
+           WHERE item_dcode = $1`,
+          [item_dcode, json, rmJson, user]
+        );
+      }
+    } else if (!allowUpdate) {
+      const { rowCount } = await client.query(
         `UPDATE ${IP}
-         SET prime_process = $2::jsonb, rm_items = $3::jsonb,
+         SET finish_process = $2::jsonb,
              is_deleted = false, deleted_by = NULL, deleted_at = NULL,
-             created_by = COALESCE(created_by, $4),
-             updated_by = $4, updated_at = NOW(),
+             created_by = COALESCE(created_by, $3),
+             updated_by = $3, updated_at = NOW(),
              is_approved = false, approved_by = NULL, approved_at = NULL
-         WHERE item_dcode = $1`,
-        [item_dcode, json, rmJson, user]
+         WHERE item_dcode = $1 AND finish_process IS NULL`,
+        [item_dcode, json, user]
       );
+      if (!rowCount) throw httpError(409, "Finish already exists.");
     } else {
       await client.query(
         `UPDATE ${IP}
@@ -498,11 +523,10 @@ export async function savePrime({ item_dcode, processJson, rm_items, user, allow
   if ((await resolvePrimeItemDcode(itemDcode)) !== itemDcode) {
     throw httpError(400, "This is a finish item — save its process in Finish Process Master.");
   }
-  // RM already mapped (RM Store) is pre-filled and locked: keep it, ignore the submitted list.
-  // Only a blank RM is taken from the request.
+  // Existing RM is never updated (any role / Add or Edit): only a blank RM is taken from the request.
   const engRow = await getEngRow(itemDcode);
   const existingRm = rmObjectsFrom({ rm_items: engRow?.rm_items });
-  // The first prime process needs the RM approved in RM Store → Item RM Master.
+  // First prime process on an RM-only row needs that RM approved first.
   if (existingRm.length && engRow?.prime_process == null && engRow?.is_approved !== true) {
     throw httpError(400, "RM is pending approval. Approve it in Item RM Master first.");
   }
@@ -536,11 +560,23 @@ export async function deletePrime({ id, user }) {
   const itemDcode = Number(id);
   return withTransaction(async (client) => {
     const { rows: found } = await client.query(
-      `SELECT prime_process FROM ${IP} WHERE item_dcode = $1 AND is_deleted = false FOR UPDATE`,
+      `SELECT prime_process, rm_items FROM ${IP} WHERE item_dcode = $1 AND is_deleted = false FOR UPDATE`,
       [itemDcode]
     );
     if (!found.length) throw httpError(404, "Prime process not found.");
-    if (found[0].prime_process == null) throw httpError(409, "No prime process to delete.");
+
+    // RM-only row (no process yet): soft-delete the mapping.
+    if (found[0].prime_process == null) {
+      await client.query(
+        `UPDATE ${IP}
+         SET is_deleted = true, deleted_by = $2, deleted_at = NOW(),
+             prime_process = NULL, finish_process = NULL, rm_items = '[]'::jsonb,
+             is_approved = false, approved_by = NULL, approved_at = NULL
+         WHERE item_dcode = $1 AND is_deleted = false`,
+        [itemDcode, user]
+      );
+      return { id: itemDcode };
+    }
 
     // A prime with an open Job Card (not Complete) is in use — it cannot be deleted.
     const { rows: openJc } = await client.query(

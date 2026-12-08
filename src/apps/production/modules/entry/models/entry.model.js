@@ -120,45 +120,74 @@ async function fillMachineRates(row) {
   return row;
 }
 
-/** DB + API → deduped coil UID list. DB stores comma-separated TEXT in coildocnos. */
-export function parseCoilUidList(raw = {}) {
-  const out = [];
-  const push = (v) => {
-    const s = String(v ?? "").trim();
-    if (s) out.push(s);
+/** One PE coil line: uid + qty + lot + consume (heat never stored). */
+function normalizeCoilLine(c = {}) {
+  const coil_no_uid = String(
+    typeof c === "string" || typeof c === "number" ? c : c?.coil_no_uid ?? c?.coil ?? ""
+  ).trim();
+  if (!coil_no_uid) return null;
+  const qty = Number(c?.qty);
+  const lot = Number(c?.lot);
+  return {
+    coil_no_uid,
+    qty: Number.isFinite(qty) && qty > 0 ? qty : null,
+    lot: Number.isFinite(lot) && lot > 0 ? Math.floor(lot) : null,
+    consume: c?.consume === true,
   };
-  const stored = raw?.coildocnos ?? raw?.coil_uids;
+}
+
+/** Read coil lines from body / DB (JSON in coildocnos, or legacy CSV). */
+export function parseCoilLines(raw = {}) {
+  const lines = [];
+  const push = (v) => {
+    const line = normalizeCoilLine(v);
+    if (!line) return;
+    if (lines.some((x) => x.coil_no_uid.toLowerCase() === line.coil_no_uid.toLowerCase())) return;
+    lines.push(line);
+  };
+
+  if (Array.isArray(raw?.coils)) for (const c of raw.coils) push(c);
+
+  const stored = raw?.coildocnos;
   if (typeof stored === "string" && stored.trim()) {
     const t = stored.trim();
-    if (t.startsWith("[") && t.endsWith("]")) {
+    if (t.startsWith("[")) {
       try {
         const p = JSON.parse(t);
         if (Array.isArray(p)) for (const u of p) push(u);
       } catch {
-        for (const part of t.split(",")) push(part);
+        /* ignore bad JSON */
       }
     } else {
       for (const part of t.split(",")) push(part);
     }
-  } else if (Array.isArray(stored)) {
-    for (const u of stored) push(typeof u === "string" ? u : u?.coil_no_uid);
   }
-  if (Array.isArray(raw?.coildocnos)) for (const u of raw.coildocnos) push(u);
-  if (Array.isArray(raw?.coil_no_uids)) for (const u of raw.coil_no_uids) push(u);
-  if (Array.isArray(raw?.coils)) for (const c of raw.coils) push(typeof c === "string" ? c : c?.coil_no_uid);
-  push(raw.coil_no_uid ?? raw.coil);
-  return [...new Set(out)];
+
+  return lines;
 }
 
-/** Persist one or many UIDs as comma-separated TEXT (no JSON). */
-export function serializeCoilUids(listOrRaw) {
-  const list = Array.isArray(listOrRaw) ? listOrRaw : parseCoilUidList(listOrRaw);
-  if (!list.length) return null;
-  return list.join(",");
+export function parseCoilUidList(raw = {}) {
+  return parseCoilLines(raw).map((l) => l.coil_no_uid);
+}
+
+/** Persist as JSON TEXT. */
+export function serializeCoilLines(listOrRaw) {
+  const lines = Array.isArray(listOrRaw)
+    ? listOrRaw.map(normalizeCoilLine).filter(Boolean)
+    : parseCoilLines(listOrRaw);
+  if (!lines.length) return null;
+  return JSON.stringify(
+    lines.map((l) => ({
+      coil_no_uid: l.coil_no_uid,
+      ...(l.qty != null ? { qty: l.qty } : {}),
+      ...(l.lot != null ? { lot: l.lot } : {}),
+      ...(l.consume ? { consume: true } : {}),
+    }))
+  );
 }
 
 function coilFieldsFromRaw(raw = {}) {
-  return { coildocnos: serializeCoilUids(raw) };
+  return { coildocnos: serializeCoilLines(raw) };
 }
 
 /**
@@ -305,11 +334,11 @@ function withAliases(row) {
         ? row.coildocnos
         : typeof row.coil_uids === "string"
           ? row.coil_uids
-          : serializeCoilUids(row),
+          : serializeCoilLines(row),
     coil_no_uids: parseCoilUidList(row),
     coil_no_uid: parseCoilUidList(row)[0] || null,
     coil: parseCoilUidList(row)[0] || null,
-    coils: parseCoilUidList(row).map((coil_no_uid) => ({ coil_no_uid })),
+    coils: parseCoilLines(row),
     created_by: row.userc,
     created_at: row.datec,
     updated_by: row.usere,

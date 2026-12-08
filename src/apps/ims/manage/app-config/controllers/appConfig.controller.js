@@ -5,6 +5,7 @@ import {
   CORE_APP_CONFIG_SECTIONS,
   CORE_APP_CONFIG_DEFINITIONS,
   CORE_APP_CONFIG_SEEDS,
+  normalizeDayStartHm,
 } from "../../../../core/configuration/app.config.js";
 import {
   IMS_APP_CONFIG_SECTION,
@@ -111,6 +112,14 @@ function normalizeConfigValue(key, raw) {
       return { ok: false, message: `Value must be between ${min} and ${max}` };
     }
     return { ok: true, value: String(n) };
+  }
+
+  if (def.value_type === "time") {
+    const normalized = normalizeDayStartHm(str);
+    if (!normalized) {
+      return { ok: false, message: "Enter a time (e.g. 7, 8, 8:30)" };
+    }
+    return { ok: true, value: normalized };
   }
 
   if (def.value_type === "box_no_uid_prefix") {

@@ -2,7 +2,9 @@
  * Shift net hours + active_days helpers — Settings API + Production calendar.
  * Keep LUNCH_MIN in sync with frontend shiftTimeFormat.js (LUNCH_MIN).
  * active_days: Mon=1 … Sun=7.
+ * day_start default: only in configuration/app.config.js (DEFAULT_DAY_START).
  */
+import { DEFAULT_DAY_START } from "../../../configuration/app.config.js";
 
 export const SHIFT_LUNCH_MINUTES = 30;
 export const ALL_ACTIVE_DAYS = [1, 2, 3, 4, 5, 6, 7];
@@ -68,4 +70,47 @@ export function netShiftHours(start_time, end_time, lunchRaw = false) {
     overnight,
     hours: Math.max(0.5, Math.round((mins / 60) * 10) / 10),
   };
+}
+
+/**
+ * Day vs night vs company day_start (e.g. 07:00).
+ * Overnight (end ≤ start) → night.
+ * Start before day_start (e.g. 04:00 when day starts 07:00) → night out, not day start.
+ * Else → day.
+ */
+export function classifyShiftKind(start_time, end_time, dayStart = DEFAULT_DAY_START) {
+  const startMins = toMinutes(start_time);
+  const endMins = toMinutes(end_time);
+  const dayMins = toMinutes(dayStart);
+  if (startMins == null || endMins == null) return "day";
+  if (endMins <= startMins) return "night";
+  if (dayMins != null && startMins < dayMins) return "night";
+  return "day";
+}
+
+/**
+ * Production-day column order vs day_start (calendar / PE / manpower).
+ * 0 = start ≥ day_start (day begins here — e.g. A 08:30)
+ * 1 = overnight (e.g. B 20:30→05:00)
+ * 2 = start < day_start (early morning out — e.g. BOT 05:00; must NOT come first)
+ * Ids stay as assigned; only array order changes.
+ */
+export function sortShiftsByDayStart(shifts, dayStart = DEFAULT_DAY_START) {
+  const dayMins = toMinutes(dayStart);
+  const rank = (s) => {
+    const start = toMinutes(s?.start_time ?? s?.start);
+    const end = toMinutes(s?.end_time ?? s?.end);
+    if (start == null) return 0;
+    if (end != null && end <= start) return 1;
+    if (dayMins != null && start < dayMins) return 2;
+    return 0;
+  };
+  return [...(Array.isArray(shifts) ? shifts : [])].sort((a, b) => {
+    const d = rank(a) - rank(b);
+    if (d) return d;
+    const sa = toMinutes(a?.start_time ?? a?.start) ?? 0;
+    const sb = toMinutes(b?.start_time ?? b?.start) ?? 0;
+    if (sa !== sb) return sa - sb;
+    return String(a?.code || "").localeCompare(String(b?.code || ""));
+  });
 }

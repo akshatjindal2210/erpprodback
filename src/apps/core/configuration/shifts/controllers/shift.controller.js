@@ -1,7 +1,9 @@
 import { findShifts, findShift, insertShift, updateShift, deleteShift } from "../models/shift.model.js";
 import { extractListParams } from "../../../lib/utils/query/queryHelper.js";
 import { sanitizeSearch } from "../../../lib/utils/helper/helper.js";
-import { isShiftLunch, netShiftHours } from "../../../lib/utils/shift/shiftHours.util.js";
+import { isShiftLunch, netShiftHours, classifyShiftKind } from "../../../lib/utils/shift/shiftHours.util.js";
+import { getCompanyDayStart } from "../../models/appConfig.model.js";
+import { DEFAULT_DAY_START } from "../../app.config.js";
 
 function parseTime(value) {
   if (value instanceof Date && !Number.isNaN(value.getTime())) {
@@ -21,10 +23,17 @@ function isSettingAllow(raw) {
   return raw === true || raw === "true" || raw === 1 || raw === "1";
 }
 
-function enrichShift(row) {
+function enrichShift(row, dayStart = DEFAULT_DAY_START) {
   if (!row) return row;
   const { lunch, overnight, hours } = netShiftHours(row.start_time, row.end_time, row.lunch);
-  return { ...row, lunch, overnight, hours, setting_allow: !!row.setting_allow };
+  return {
+    ...row,
+    lunch,
+    overnight,
+    hours,
+    setting_allow: !!row.setting_allow,
+    kind: classifyShiftKind(row.start_time, row.end_time, dayStart),
+  };
 }
 
 function parseActiveDays(raw) {
@@ -54,18 +63,22 @@ export const getShifts = async (req, res) => {
       order: "ASC",
     });
 
-    const result = await findShifts({
-      filters,
-      search: sanitizeSearch(search),
-      sort: { by: sortBy, order },
-      page,
-      limit,
-    });
+    const [result, dayStart] = await Promise.all([
+      findShifts({
+        filters,
+        search: sanitizeSearch(search),
+        sort: { by: sortBy, order },
+        page,
+        limit,
+      }),
+      getCompanyDayStart(),
+    ]);
 
     return res.json({
       success: true,
       ...result,
-      data: (result.data || []).map(enrichShift),
+      day_start: dayStart,
+      data: (result.data || []).map((row) => enrichShift(row, dayStart)),
     });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -77,10 +90,10 @@ export const getShiftById = async (req, res) => {
     const { id } = req.body;
     if (!id) return res.status(400).json({ success: false, message: "ID required" });
 
-    const shift = await findShift({ id });
+    const [shift, dayStart] = await Promise.all([findShift({ id }), getCompanyDayStart()]);
     if (!shift) return res.status(404).json({ success: false, message: "Not found" });
 
-    res.json({ success: true, data: enrichShift(shift) });
+    res.json({ success: true, data: enrichShift(shift, dayStart), day_start: dayStart });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
@@ -104,17 +117,25 @@ export const createShift = async (req, res) => {
       return res.status(400).json({ success: false, message: "active_days must be 1–7" });
     }
 
-    const shift = await insertShift({
-      code,
-      start_time,
-      end_time,
-      lunch: isShiftLunch(req.body.lunch),
-      setting_allow: isSettingAllow(req.body.setting_allow),
-      is_active: req.body.is_active !== false && req.body.is_active !== "false",
-      ...(active_days ? { active_days } : {}),
-    });
+    const [shift, dayStart] = await Promise.all([
+      insertShift({
+        code,
+        start_time,
+        end_time,
+        lunch: isShiftLunch(req.body.lunch),
+        setting_allow: isSettingAllow(req.body.setting_allow),
+        is_active: req.body.is_active !== false && req.body.is_active !== "false",
+        ...(active_days ? { active_days } : {}),
+      }),
+      getCompanyDayStart(),
+    ]);
 
-    res.status(201).json({ success: true, data: enrichShift(shift), message: "Created" });
+    res.status(201).json({
+      success: true,
+      data: enrichShift(shift, dayStart),
+      day_start: dayStart,
+      message: "Created",
+    });
   } catch (err) {
     const message = err?.code === "23505" ? "Code already exists" : err.message;
     res.status(err?.code === "23505" ? 400 : 500).json({ success: false, message });
@@ -173,10 +194,15 @@ export const updateShiftData = async (req, res) => {
       return res.status(400).json({ success: false, message: "Times cannot be same" });
     }
 
-    const rows = await updateShift(fields, { id });
+    const [rows, dayStart] = await Promise.all([updateShift(fields, { id }), getCompanyDayStart()]);
     if (!rows.length) return res.status(404).json({ success: false, message: "Not found" });
 
-    res.json({ success: true, data: enrichShift(rows[0]), message: "Updated" });
+    res.json({
+      success: true,
+      data: enrichShift(rows[0], dayStart),
+      day_start: dayStart,
+      message: "Updated",
+    });
   } catch (err) {
     const message = err?.code === "23505" ? "Code already exists" : err.message;
     res.status(err?.code === "23505" ? 400 : 500).json({ success: false, message });
@@ -191,9 +217,12 @@ export const toggleShiftStatus = async (req, res) => {
     const existing = await findShift({ id });
     if (!existing) return res.status(404).json({ success: false, message: "Not found" });
 
-    const rows = await updateShift({ is_active: !existing.is_active, updated_at: new Date() }, { id });
+    const [rows, dayStart] = await Promise.all([
+      updateShift({ is_active: !existing.is_active, updated_at: new Date() }, { id }),
+      getCompanyDayStart(),
+    ]);
 
-    res.json({ success: true, data: enrichShift(rows[0]) });
+    res.json({ success: true, data: enrichShift(rows[0], dayStart), day_start: dayStart });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }

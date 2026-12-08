@@ -7,10 +7,10 @@ import dbQuery, { withTransaction } from "../../../../../config/db/db.js";
 import { ENGINEERING_TABLES as E, PRODUCTION_TABLES as T } from "../../../../../config/db/dbTables.js";
 import { findPrimeIdsByItems, loadStages, PROCESS_TYPE, resolveFinishPlanItemDcode, resolvePrimeItemDcode } from "../../../../engineering/modules/item-process/models/itemProcess.model.js";
 import { applyProdEntryLiveBins, assertTrayEligibleForPe, listEntryBinLines, listEntryBinOptions, listLinkedSetupBins, loadTrayForPePick, reverseProdEntryLiveBins, scanBin, syncProdEntryLiveBins, verifyTrayLiveBalance } from "../../bin-manage/models/binManage.model.js";
-import { assertEntryCoilAllowed, assertEntryCoilsAllowed, listEntryCoilOptions, scanEntryCoil } from "./entryCoil.service.js";
+import { assertEntryCoilsAllowed, clearPeConsumeFlags, consumePeCoilsViaIpr, listEntryCoilOptions, scanEntryCoil } from "./entryCoil.service.js";
 import { hasPeCompletedJcPermission } from "../../../lib/utils/productionSpecialPermissions.js";
 import { getProductionEnableDropdownSelect, getProductionPeLockI4Qty } from "../../../../core/configuration/models/appConfig.model.js";
-import { approveEntry, createEntry, deleteEntry, getEntry, isDocdtWithinDays, listEntries, updateEntry } from "../models/entry.model.js";
+import { approveEntry, createEntry, deleteEntry, getEntry, isDocdtWithinDays, listEntries, parseCoilLines, updateEntry } from "../models/entry.model.js";
 import { buildEntryActivityDetail, entryToActivitySnap, ENTRY_ACTIVITY_TYPES } from "../models/entryActivityDetail.js";
 
 export { verifyTrayLiveBalance };
@@ -348,24 +348,12 @@ export async function binOptions(body = {}) {
   });
 }
 
-export async function coilOptions(body = {}, user = null) {
-  return listEntryCoilOptions(body, user);
+export async function coilOptions(body = {}) {
+  return listEntryCoilOptions(body);
 }
 
-export async function scanCoil(body = {}, user = null) {
-  const { data: coil } = await scanEntryCoil(body);
-  const jc = String(body.jc ?? body.pjobcardno ?? "").trim();
-  const excludeDocno = body.exclude_docno ?? body.docno ?? body.id;
-  await assertEntryCoilAllowed({ ...body, coil_no_uid: coil?.coil_no_uid, jc }, user, { excludeDocno });
-  const used = await listEntryCoilOptions(
-    { jc, search: coil?.coil_no_uid, exclude_docno: excludeDocno, pe_status: "pending", limit: 5 },
-    user
-  );
-  const hit = (used.data || []).find((r) => String(r.coil_no_uid).toLowerCase() === String(coil?.coil_no_uid).toLowerCase());
-  if (!hit?.coil_no_uid) {
-    throw httpErr(409, `Coil ${coil?.coil_no_uid || "unknown"} is not available for this entry (check JC or existing Production Entry link).`);
-  }
-  return { data: hit };
+export async function scanCoil(body = {}) {
+  return scanEntryCoil(body);
 }
 
 export async function entryBins(body = {}) {
@@ -408,11 +396,12 @@ export async function create(body = {}, ctx = {}) {
   const flow = body.bin_flow && typeof body.bin_flow === "object" ? body.bin_flow : null;
 
   try {
+    const { coils: _bodyCoils, coildocnos: _bodyCoilCsv, ...bodyRest } = body;
     const { data, detail } = await withTransaction(async (client) => {
       const data = await createEntry(
         {
-          ...body,
-          ...(coils.coildocnos != null ? { coildocnos: coils.coildocnos } : {}),
+          ...bodyRest,
+          coildocnos: coils.coildocnos ?? null,
         },
         actor,
         { client }
@@ -432,11 +421,36 @@ export async function create(body = {}, ctx = {}) {
       return { data, detail };
     });
 
+    let ipr = null;
+    if (coils?.lines?.some((l) => l.consume)) {
+      try {
+        ipr = await consumePeCoilsViaIpr(coils.lines, {
+          actor,
+          jc: jcOf(body) || jcOf(data),
+          docno: data?.docno,
+        });
+      } catch (consumeErr) {
+        try {
+          await clearPeConsumeFlags(
+            data?.docno,
+            coils.lines.filter((l) => l.consume).map((l) => l.coil_no_uid)
+          );
+        } catch {
+          /* entry stays; flag clear is best-effort */
+        }
+        throw httpErr(
+          consumeErr.statusCode || consumeErr.status || 400,
+          `Entry #${data?.docno} saved, but coil consume failed: ${consumeErr.message || "IPR error"}`
+        );
+      }
+    }
+
     const autoApproved = Boolean(data?.usera || data?.approved_by);
     return {
       success: true,
       bin_ok: true,
       auto_approved: autoApproved,
+      ipr_consume: ipr,
       message: autoApproved
         ? "Entry created and auto-approved (Industry 4.0 qty matches Total Production)."
         : "Entry created successfully." +
@@ -509,7 +523,9 @@ export async function update(body = {}, ctx = {}) {
         });
       }
 
-      const patch = { ...body, bin_flow: flow || undefined };
+      const { coils: _c, coildocnos: _cd, coil_no_uids: _cu, coil_no_uid: _cuid, coil: _coil, ...bodyRest } =
+        body;
+      const patch = { ...bodyRest, bin_flow: flow || undefined };
       if (coilTouched) patch.coildocnos = coils?.coildocnos ?? null;
       const data = await updateEntry(id, patch, actor, { client });
       if (!data) throw httpErr(404, "Entry not found.");
@@ -531,12 +547,47 @@ export async function update(body = {}, ctx = {}) {
         endtime: body.endtime ?? locked.endtime,
       });
       const detail = buildEntryActivityDetail(ENTRY_ACTIVITY_TYPES.UPDATE, nextSnap, prevSnap, null, Number(id));
-      return { data, detail };
+      return { data, detail, locked };
     });
+
+    let ipr = null;
+    if (coilTouched && coils?.lines?.length) {
+      const prevConsumed = new Set(
+        parseCoilLines(existing)
+          .filter((l) => l.consume)
+          .map((l) => l.coil_no_uid.toLowerCase())
+      );
+      const fresh = coils.lines.filter(
+        (l) => l.consume && !prevConsumed.has(l.coil_no_uid.toLowerCase())
+      );
+      if (fresh.length) {
+        try {
+          ipr = await consumePeCoilsViaIpr(fresh, {
+            actor,
+            jc: jcOf(body) || jcOf(existing),
+            docno: id,
+          });
+        } catch (consumeErr) {
+          try {
+            await clearPeConsumeFlags(
+              id,
+              fresh.map((l) => l.coil_no_uid)
+            );
+          } catch {
+            /* entry stays; flag clear is best-effort */
+          }
+          throw httpErr(
+            consumeErr.statusCode || consumeErr.status || 400,
+            `Entry #${id} updated, but coil consume failed: ${consumeErr.message || "IPR error"}`
+          );
+        }
+      }
+    }
 
     return {
       success: true,
       bin_ok: true,
+      ipr_consume: ipr,
       message: "Entry updated successfully.",
       data,
       log_detail: detail,

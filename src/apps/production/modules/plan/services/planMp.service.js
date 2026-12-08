@@ -11,6 +11,7 @@
  * Key exports: getOp, saveOp, updateOp, deleteOp, listShifts, listEmployeesHelper.
  */
 import { extractListParams } from "../../../../core/lib/utils/query/queryHelper.js";
+import { getCompanyDayStart } from "../../../../core/configuration/models/appConfig.model.js";
 import { fetchEmpMaster, filterEmployeesLocal, sortEmployeesLocal } from "../../../../hrms/lib/erpApi.js";
 import { toEmployeePickerRow } from "../../../../hrms/lib/config/views/employeeHelperViews.js";
 import Holiday from "../../../../task/modules/holidays/models/holiday.model.js";
@@ -76,10 +77,11 @@ async function enrichPlanRowsFromLog(planRows = []) {
   return { planRows: list, sessionEvents };
 }
 
-/** List active shifts (Settings). */
+/** List active shifts — order/kind already applied in listActiveShiftCodes; day_start for FE hint. */
 export async function listShifts() {
   const data = await listActiveShiftCodes();
-  return { data, total: data.length };
+  const day_start = await getCompanyDayStart(); // cached after listActiveShiftCodes
+  return { data, total: data.length, day_start };
 }
 
 /**
@@ -448,6 +450,9 @@ export async function employeesHelper(body = {}) {
   const preferredDept = String(body.deptname || body.preferred_dept || "")
     .trim()
     .toLowerCase();
+  const filterDepts = (Array.isArray(body.deptnames) ? body.deptnames : [])
+    .map((d) => String(d || "").trim().toLowerCase())
+    .filter(Boolean);
 
   let pageNo = Number(page) || 1;
   if (pageNo < 1) pageNo = 1;
@@ -458,7 +463,11 @@ export async function employeesHelper(body = {}) {
 
   let list = sortEmployeesLocal(filterEmployeesLocal(allEmps, { search }), "emp_code", "ASC");
 
-  if (preferredDept) {
+  // Hard filter (e.g. PE Quality Inspector → QC / QC Assurance / QC Incoming only).
+  if (filterDepts.length) {
+    const allow = new Set(filterDepts);
+    list = list.filter((a) => allow.has(String(a.deptname || "").trim().toLowerCase()));
+  } else if (preferredDept) {
     list = [...list].sort((a, b) => {
       const aMatch = String(a.deptname || "").trim().toLowerCase() === preferredDept ? 0 : 1;
       const bMatch = String(b.deptname || "").trim().toLowerCase() === preferredDept ? 0 : 1;

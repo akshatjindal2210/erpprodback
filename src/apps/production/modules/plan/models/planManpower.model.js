@@ -5,22 +5,28 @@
  */
 import dbQuery from "../../../../../config/db/db.js";
 import { ENGINEERING_TABLES as E, MST_TABLES, PRODUCTION_TABLES as T } from "../../../../../config/db/dbTables.js";
-import { netShiftHours, isShiftActiveOnDate, normalizeActiveDays } from "../../../../core/lib/utils/shift/shiftHours.util.js";
+import { netShiftHours, isShiftActiveOnDate, normalizeActiveDays, classifyShiftKind, sortShiftsByDayStart } from "../../../../core/lib/utils/shift/shiftHours.util.js";
+import { getCompanyDayStart } from "../../../../core/configuration/models/appConfig.model.js";
 
 const TABLE = T.PLAN_MP;
 const MP_COLS = `docno AS id, mac AS maccode, plandate AS plan_date, shiftno AS shift_no, ss, se, emp AS emp_code, empname AS emp_name`;
 
 export { isShiftActiveOnDate };
 
+/** Active Shift Master rows — hours / overnight / kind; order = production day (day_start). */
 export async function listActiveShiftCodes() {
-  const rows = await dbQuery(
-    `SELECT code, start_time, end_time, lunch, setting_allow, active_days
-     FROM ${MST_TABLES.SHIFTS}
-     WHERE is_active = true
-     ORDER BY start_time ASC, code ASC`
-  );
+  const [rows, dayStart] = await Promise.all([
+    dbQuery(
+      `SELECT code, start_time, end_time, lunch, setting_allow, active_days
+       FROM ${MST_TABLES.SHIFTS}
+       WHERE is_active = true
+       ORDER BY start_time ASC, code ASC`
+    ),
+    getCompanyDayStart(),
+  ]);
 
-  return (rows || []).map((row, index) => {
+  /** Ids stay start_time order (stable shiftno); display order uses day_start. */
+  const mapped = (rows || []).map((row, index) => {
     const hoursInfo = netShiftHours(row.start_time, row.end_time, row.lunch);
     const shift = {
       id: index + 1,
@@ -30,10 +36,12 @@ export async function listActiveShiftCodes() {
       end_time: formatShiftClock(row.end_time),
       setting_allow: !!row.setting_allow,
       active_days: normalizeActiveDays(row.active_days),
+      kind: classifyShiftKind(row.start_time, row.end_time, dayStart),
     };
     if (hoursInfo.overnight) shift.overnight = true;
     return shift;
   });
+  return sortShiftsByDayStart(mapped, dayStart);
 }
 
 function formatShiftClock(value) {

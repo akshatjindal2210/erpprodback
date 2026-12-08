@@ -1,7 +1,7 @@
 import dbQuery from "../../../../config/db/db.js";
 import { getBoxNoUidPrefixFromFinancialYear } from "../../lib/utils/date/indianFinancialYear.js";
 import { getCachedAppConfig, setCachedAppConfig, invalidateAppConfigCache } from "../../lib/utils/config/appConfigCache.js";
-import { CORE_APP_CONFIG_KEYS } from "../app.config.js";
+import { CORE_APP_CONFIG_KEYS, DEFAULT_DAY_START, normalizeDayStartHm } from "../app.config.js";
 import { IMS_APP_CONFIG_KEYS, IMS_LIST_VIEW_SPAN } from "../../../ims/lib/config/app.config.js";
 import { RMSTORE_APP_CONFIG_KEYS } from "../../../rmstore/lib/config/app.config.js";
 import { HRMS_APP_CONFIG_KEYS, HRMS_OVERTIME_BUFFER } from "../../../hrms/lib/config/app.config.js";
@@ -145,6 +145,17 @@ export async function getDefaultListViewSpanDays() {
     /* table missing */
   }
   return LIST_VIEW_SPAN_FALLBACK;
+}
+
+/** Company day start HH:mm — whatever was saved (7 / 8 / 8:30 / …). Times before = night. */
+export async function getCompanyDayStart() {
+  try {
+    const normalized = normalizeDayStartHm(await getAppConfigValue(APP_CONFIG_KEYS.DAY_START));
+    if (normalized) return normalized;
+  } catch {
+    /* table missing */
+  }
+  return DEFAULT_DAY_START;
 }
 
 /**
