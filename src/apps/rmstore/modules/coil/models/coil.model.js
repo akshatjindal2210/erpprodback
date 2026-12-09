@@ -541,12 +541,14 @@ export async function enrichPendingShopFloorDisplay(rows = []) {
     const irForMerge = targetJc ? irJcMeta : irJcMeta || baseMeta || issue;
     /** FG/mac from JC; RM stays on coil row.item_code (do not overwrite from latest IR). */
     const meta = mergePendingJcDisplayMeta(prodMeta, irForMerge);
+    // No reassign: Issue/Store Out mac. Reassign: keep meta (target JC). Fallback ERP/IR.
+    const pendingMac = String((!targetJc && issue?.macname) || meta?.macname || "").trim() || null;
 
     const enriched = {
       ...row,
       fg_item_code: meta?.fg_item_code || row.fg_item_code || null,
       fg_item_desc: meta?.fg_item_desc ?? row.fg_item_desc ?? null,
-      ...(meta?.macname && displayJc ? { pending_jc_macname: meta.macname } : {}),
+      ...(pendingMac && displayJc ? { pending_jc_macname: pendingMac } : {}),
       ...(last?.target_jc || targetJc
         ? {
             reassign_target_pjobcardno: targetJc || last?.target_jc,
@@ -956,6 +958,24 @@ export const findCoils = async (options = {}) => {
     conditions.push(`c.out_uid IS NOT NULL`);
   }
 
+  /** IPR Pending only — hide coils already queued in Store In Pending (do not affect PE/Coils list). */
+  if (filters.exclude_pending_store_in === true || filters.exclude_pending_store_in === "true") {
+    conditions.push(`NOT EXISTS (
+      SELECT 1 FROM ${IPR_TABLE} r
+      WHERE r.is_deleted = false
+        AND COALESCE(r.approved, false) = true
+        AND r.stage = 'pending_store_in'
+        AND r.type IN ('consume', 'return', 'reject_coil', 'reject_lot', 'coil', 'lot')
+        AND EXISTS (
+          SELECT 1
+          FROM jsonb_array_elements(
+            CASE WHEN jsonb_typeof(r.coils) = 'array' THEN r.coils ELSE '[]'::jsonb END
+          ) elem
+          WHERE lower(trim(elem->>'coil_no_uid')) = lower(trim(c.coil_no_uid))
+        )
+    )`);
+  }
+
   if (filters.only_stock === true || filters.only_stock === "true") {
     conditions.push(COIL_QC_PASSED_COND);
   }
@@ -1230,7 +1250,9 @@ export async function findMacnamesForCoilUids(coilNoUids = []) {
     const pjobcardno = String(r.pjobcardno || "").trim() || null;
     const macname = String(r.macname || "").trim() || null;
     if (!pjobcardno && !macname) continue;
-    map.set(uid, { pjobcardno, macname });
+    const meta = { pjobcardno, macname };
+    map.set(uid, meta);
+    map.set(uid.toLowerCase(), meta);
   }
   return map;
 }

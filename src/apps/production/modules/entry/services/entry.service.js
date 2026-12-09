@@ -6,7 +6,9 @@ import config from "../../../../../config/app/config.js";
 import dbQuery, { withTransaction } from "../../../../../config/db/db.js";
 import { ENGINEERING_TABLES as E, PRODUCTION_TABLES as T } from "../../../../../config/db/dbTables.js";
 import { findPrimeIdsByItems, loadStages, PROCESS_TYPE, resolveFinishPlanItemDcode, resolvePrimeItemDcode } from "../../../../engineering/modules/item-process/models/itemProcess.model.js";
-import { applyProdEntryLiveBins, assertTrayEligibleForPe, listEntryBinLines, listEntryBinOptions, listLinkedSetupBins, loadTrayForPePick, reverseProdEntryLiveBins, scanBin, syncProdEntryLiveBins, verifyTrayLiveBalance } from "../../bin-manage/models/binManage.model.js";
+import { listLinkedSetupBins } from "../../bin-manage/models/binRegister.model.js";
+import { scanBin } from "../../bin-manage/models/binTrayLive.model.js";
+import { applyProdEntryLiveBins, assertTrayEligibleForPe, listEntryBinLines, listEntryBinOptions, loadTrayForPePick, reverseProdEntryLiveBins, syncProdEntryLiveBins, verifyTrayLiveBalance } from "../../bin-manage/models/entryBinLive.model.js";
 import { assertEntryCoilsAllowed, clearPeConsumeFlags, consumePeCoilsViaIpr, listEntryCoilOptions, scanEntryCoil } from "./entryCoil.service.js";
 import { hasPeCompletedJcPermission } from "../../../lib/utils/productionSpecialPermissions.js";
 import { getProductionEnableDropdownSelect, getProductionPeLockI4Qty } from "../../../../core/configuration/models/appConfig.model.js";
@@ -348,12 +350,12 @@ export async function binOptions(body = {}) {
   });
 }
 
-export async function coilOptions(body = {}) {
-  return listEntryCoilOptions(body);
+export async function coilOptions(body = {}, user = null) {
+  return listEntryCoilOptions(body, user);
 }
 
-export async function scanCoil(body = {}) {
-  return scanEntryCoil(body);
+export async function scanCoil(body = {}, user = null) {
+  return scanEntryCoil(body, user);
 }
 
 export async function entryBins(body = {}) {

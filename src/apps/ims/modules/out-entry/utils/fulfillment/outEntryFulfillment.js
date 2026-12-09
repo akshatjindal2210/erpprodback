@@ -24,20 +24,23 @@ function aggregatePackingRequirementsFromRows(rows = []) {
     const iKey = itemKeyFromRow(row);
     if (!byPacking.has(pKey)) byPacking.set(pKey, new Map());
     const itemMap = byPacking.get(pKey);
-    const cur = itemMap.get(iKey) || { box: 0, loose_box: 0 };
+    const cur = itemMap.get(iKey) || { box: 0, loose_box: 0, loose_box_qty: 0 };
     cur.box = Math.max(cur.box, Number(row.box) || 0);
     cur.loose_box = Math.max(cur.loose_box, Number(row.loose_box) || 0);
+    cur.loose_box_qty = Math.max(cur.loose_box_qty, Number(row.loose_box_qty) || 0);
     itemMap.set(iKey, cur);
   }
   const out = new Map();
   for (const [pKey, itemMap] of byPacking) {
     let box = 0;
     let loose_box = 0;
+    let loose_box_qty = 0;
     for (const v of itemMap.values()) {
       box += v.box;
       loose_box += v.loose_box;
+      loose_box_qty += v.loose_box_qty;
     }
-    out.set(pKey, { box, loose_box });
+    out.set(pKey, { box, loose_box, loose_box_qty });
   }
   return out;
 }
@@ -49,7 +52,8 @@ export async function getForwardingNoteBoxRequirements(fuid) {
            fi.item_dcode::text AS item_dcode,
            TRIM(fi.packing_number::text) AS packing_number,
            COALESCE(fi.box, 0)::int AS box,
-           COALESCE(fi.loose_box, 0)::int AS loose_box
+           COALESCE(fi.loose_box, 0)::int AS loose_box,
+           COALESCE(fi.loose_box_qty, 0)::int AS loose_box_qty
     FROM ims_forwarding_note_item_wise fi
     WHERE fi.fuid = $1 AND fi.is_deleted = false
     `,
@@ -65,8 +69,8 @@ export async function getForwardingNoteBoxRequirements(fuid) {
     }
   }
   return [...packingNumbers.entries()].map(([key, packing_number]) => {
-    const t = totals.get(key) || { box: 0, loose_box: 0 };
-    return { packing_number, box: t.box, loose_box: t.loose_box };
+    const t = totals.get(key) || { box: 0, loose_box: 0, loose_box_qty: 0 };
+    return { packing_number, box: t.box, loose_box: t.loose_box, loose_box_qty: t.loose_box_qty };
   });
 }
 
@@ -97,9 +101,11 @@ function countScannedByPacking(scannedRows = []) {
   const byPacking = new Map();
   for (const box of scannedRows) {
     const key = packingKey(box.packing_number);
-    const cur = byPacking.get(key) || { standard: 0, loose: 0 };
-    if (isForwardingLooseBox(box)) cur.loose += 1;
-    else cur.standard += 1;
+    const cur = byPacking.get(key) || { standard: 0, loose: 0, looseQty: 0 };
+    if (isForwardingLooseBox(box)) {
+      cur.loose += 1;
+      cur.looseQty += Number(box.qty) || 0;
+    } else cur.standard += 1;
     byPacking.set(key, cur);
   }
   return byPacking;
@@ -509,11 +515,13 @@ export async function resolveOutEntryBatchScan({fuid, forOutUid = null, items = 
     }
 
     const pk = packingKey(hit.packing_number);
-    const req = reqByPacking.get(pk) || { box: 0, loose_box: 0 };
-    const running = runningByPacking.get(pk) || { standard: 0, loose: 0 };
+    const req = reqByPacking.get(pk) || { box: 0, loose_box: 0, loose_box_qty: 0 };
+    const running = runningByPacking.get(pk) || { standard: 0, loose: 0, looseQty: 0 };
     const isLoose = isForwardingLooseBox(dbRow);
     const limit = isLoose ? Number(req.loose_box) || 0 : Number(req.box) || 0;
     const already = isLoose ? running.loose : running.standard;
+    const addQty = Number(dbRow.qty) || 0;
+    const needLooseQty = Number(req.loose_box_qty) || 0;
 
     if (already >= limit) {
       const typeLabel = isLoose ? "loose boxes" : "standard boxes";
@@ -527,8 +535,21 @@ export async function resolveOutEntryBatchScan({fuid, forOutUid = null, items = 
       continue;
     }
 
-    if (isLoose) running.loose += 1;
-    else running.standard += 1;
+    if (isLoose && needLooseQty > 0 && (running.looseQty || 0) + addQty > needLooseQty) {
+      results.push({
+        id,
+        found: true,
+        box_no_uid: canonical,
+        allowed: false,
+        message: `Loose qty max ${needLooseQty} for packing #${hit.packing_number}.`,
+      });
+      continue;
+    }
+
+    if (isLoose) {
+      running.loose += 1;
+      running.looseQty = (running.looseQty || 0) + addQty;
+    } else running.standard += 1;
     runningByPacking.set(pk, running);
     confirmed.add(canonical);
 

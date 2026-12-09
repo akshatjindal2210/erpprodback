@@ -28,6 +28,11 @@ function sameJc(a, b) {
   return x.replace(/^JC[\s\-]*/i, "").toUpperCase() === y.replace(/^JC[\s\-]*/i, "").toUpperCase();
 }
 
+function isSuperAdmin(user) {
+  const t = String(user?.type || user?.role || "").toLowerCase().trim();
+  return t === "super_admin";
+}
+
 /** Soft holds (consume=false). Consumed PE lines already cut RM qty. Legacy CSV (no qty) = full hold. */
 async function peSoftHoldByCoilUid(excludeDocno = null) {
   const rows = await dbQuery(
@@ -110,10 +115,11 @@ function lotForHeat(row, saved) {
   return known > 0 ? known : null;
 }
 
-function slimCoilRow(c, holdQty = 0, lot = null) {
+function slimCoilRow(c, holdQty = 0, lot = null, { ignoreHold = false } = {}) {
   const uid = String(c?.coil_no_uid || "").trim();
   const live = Number(c?.qty);
-  const hold = holdQty === Infinity ? Infinity : Number(holdQty) || 0;
+  const status = String(c?.status || "").toLowerCase() || "out";
+  const hold = ignoreHold ? 0 : holdQty === Infinity ? Infinity : Number(holdQty) || 0;
   const available = !Number.isFinite(live)
     ? null
     : hold === Infinity
@@ -123,20 +129,20 @@ function slimCoilRow(c, holdQty = 0, lot = null) {
     coil_no_uid: uid,
     qty: Number.isFinite(live) ? live : null,
     available_qty: available,
+    status,
     heat_no: c?.heat_no ? String(c.heat_no).trim() : null,
-    mrn_no: c?.mrn_no ? String(c.mrn_no).trim() : null,
-    out_uid: Number(c?.out_uid) > 0 ? Number(c.out_uid) : null,
-    item_code: c?.item_code ? String(c.item_code).trim() : null,
-    pjobcardno: c?.pjobcardno ? String(c.pjobcardno).trim() : null,
-    label: `${uid}${available != null ? ` · avail ${available}` : ""}${c?.heat_no ? ` · heat ${c.heat_no}` : ""}`,
+    label:
+      status === "consumed"
+        ? `${uid}${c?.heat_no ? ` | ${String(c.heat_no).trim()}` : ""} | consumed`
+        : `${uid}${available != null ? ` · ${available}` : ""}${c?.heat_no ? ` · ${String(c.heat_no).trim()}` : ""}`,
     ...(Number(lot) > 0 ? { lot: Math.floor(Number(lot)) } : {}),
   };
 }
 
-function assertShopFloorCoil(coil, uid, jc) {
+function assertShopFloorCoil(coil, uid, jc, { allowConsumed = false } = {}) {
   if (!coil) throw httpErr(400, `Coil ${uid} not found.`);
   const status = String(coil.status || "").toLowerCase();
-  if (status !== "out" || !(Number(coil.out_uid) > 0)) {
+  if (!(status === "out" && Number(coil.out_uid) > 0) && !(allowConsumed && status === "consumed")) {
     throw httpErr(400, `Coil ${uid} is not on shop floor.`);
   }
   if (!sameJc(coil.pjobcardno, jc)) {
@@ -144,49 +150,77 @@ function assertShopFloorCoil(coil, uid, jc) {
   }
 }
 
-export async function listEntryCoilOptions(body = {}) {
+export async function listEntryCoilOptions(body = {}, user = null) {
   const jc = jcKey(body.jc ?? body.pjobcardno);
   if (!jc) throw httpErr(400, "Job card is required.");
 
+  const sa = isSuperAdmin(user);
   const excludeDocno = body.exclude_docno ?? body.docno ?? body.id;
   const search = String(body.search || "").trim() || undefined;
-  const pool = await findCoils({
+  const limit = Math.min(200, Math.max(1, Number(body.limit) || 80));
+
+  const poolOut = await findCoils({
     filters: { shop_floor: true, pjobcardno: jc, status: "out" },
     search,
     page: 1,
-    limit: Math.min(200, Math.max(1, Number(body.limit) || 80)),
+    limit,
     permission: {},
   });
+  const byUid = new Map();
+  for (const c of poolOut?.data || []) {
+    const key = String(c.coil_no_uid || "").trim().toLowerCase();
+    if (key) byUid.set(key, c);
+  }
+  if (sa) {
+    const poolConsumed = await findCoils({
+      filters: { pjobcardno: jc, status: "consumed" },
+      search,
+      page: 1,
+      limit,
+      permission: {},
+    });
+    for (const c of poolConsumed?.data || []) {
+      const key = String(c.coil_no_uid || "").trim().toLowerCase();
+      if (key && !byUid.has(key)) byUid.set(key, c);
+    }
+  }
 
   const [holds, savedLots] = await Promise.all([
     peSoftHoldByCoilUid(excludeDocno),
     savedLotsByHeat(),
   ]);
-  let data = (pool?.data || []).map((c) => {
+  let data = [...byUid.values()].map((c) => {
     const uid = String(c.coil_no_uid || "").trim();
-    return slimCoilRow(c, holds.get(uid.toLowerCase()) || 0, lotForHeat(c, savedLots));
+    return slimCoilRow(c, holds.get(uid.toLowerCase()) || 0, lotForHeat(c, savedLots), {
+      ignoreHold: sa,
+    });
   });
-  data = data.filter((r) => r.available_qty == null || r.available_qty > 0);
+
+  // Normal: pending (available) only. SA: also show consumed (view only — no re-consume).
+  data = data.filter((r) => {
+    if (sa && r.status === "consumed") return true;
+    return r.available_qty == null || r.available_qty > 0;
+  });
 
   if (search) {
     const needle = search.toLowerCase();
     data = data.filter((r) =>
-      [r.coil_no_uid, r.heat_no, r.mrn_no, r.item_code, r.label].some((v) =>
-        String(v || "").toLowerCase().includes(needle)
-      )
+      [r.coil_no_uid, r.heat_no, r.label].some((v) => String(v || "").toLowerCase().includes(needle))
     );
   }
 
   return { data, total: data.length, next_lot: savedLots.next };
 }
 
-export async function scanEntryCoil(body = {}) {
+export async function scanEntryCoil(body = {}, user = null) {
   const raw = String(body.code ?? body.coil_no_uid ?? body.raw ?? "").trim();
   if (!raw) throw httpErr(400, "Coil scan is required.");
 
+  const sa = isSuperAdmin(user);
   const coil = await findCoilByUid(raw);
   const jc = jcKey(body.jc ?? body.pjobcardno);
-  assertShopFloorCoil(coil, raw, jc);
+  // SA may scan consumed coils to select (view) — not to consume again.
+  assertShopFloorCoil(coil, raw, jc, { allowConsumed: sa });
 
   const excludeDocno = body.exclude_docno ?? body.docno ?? body.id;
   const [holds, savedLots] = await Promise.all([
@@ -194,17 +228,20 @@ export async function scanEntryCoil(body = {}) {
     savedLotsByHeat(),
   ]);
   const uid = String(coil.coil_no_uid || "").trim();
-  const row = slimCoilRow(coil, holds.get(uid.toLowerCase()) || 0, lotForHeat(coil, savedLots));
-  if (row.available_qty != null && row.available_qty <= 0) {
+  const row = slimCoilRow(coil, holds.get(uid.toLowerCase()) || 0, lotForHeat(coil, savedLots), {
+    ignoreHold: sa,
+  });
+  if (row.status !== "consumed" && row.available_qty != null && row.available_qty <= 0) {
     throw httpErr(400, `Coil ${uid} has no remaining qty.`);
   }
   return { data: row, next_lot: savedLots.next };
 }
 
-export async function assertEntryCoilsAllowed(body = {}, _user = null, { excludeDocno = null } = {}) {
+export async function assertEntryCoilsAllowed(body = {}, user = null, { excludeDocno = null } = {}) {
   const lines = parseCoilLines(body);
   if (!lines.length) return { coildocnos: null, lines: [] };
 
+  const sa = isSuperAdmin(user);
   const jc = jcKey(body.jc ?? body.pjobcardno);
   const exclude =
     Number(excludeDocno ?? body.docno ?? body.id) > 0
@@ -220,29 +257,40 @@ export async function assertEntryCoilsAllowed(body = {}, _user = null, { exclude
     seen.add(key);
 
     const coil = await findCoilByUid(line.coil_no_uid);
-    assertShopFloorCoil(coil, line.coil_no_uid, jc);
+    const status = String(coil?.status || "").toLowerCase();
+    // Edit re-save after consume: coil may already be status=consumed.
+    assertShopFloorCoil(coil, line.coil_no_uid, jc, {
+      allowConsumed: sa || status === "consumed" || Boolean(line.consume),
+    });
 
     const live = Number(coil.qty);
-    const holdRaw = holds.get(key) || 0;
+    const holdRaw = sa ? 0 : holds.get(key) || 0;
     const available = !Number.isFinite(live)
       ? null
       : holdRaw === Infinity
         ? 0
         : Math.max(0, live - holdRaw);
-    const useQty = Number(line.qty);
+    // Stock left → full available. Else keep PE qty (edit / already-consumed select).
+    const useQty =
+      available != null && available > 0
+        ? available
+        : Number(line.qty) > 0
+          ? Number(line.qty)
+          : 0;
     const lot = Number(line.lot);
+    // Consumed coil: select OK; keep consume=true so soft-hold skips; IPR skips status=consumed.
+    const consume = status === "consumed" ? true : Boolean(line.consume);
 
-    if (!(useQty > 0)) throw httpErr(400, `Coil ${line.coil_no_uid}: qty required.`);
-    if (!(lot > 0)) throw httpErr(400, `Coil ${line.coil_no_uid}: lot required.`);
-    if (available != null && useQty > available + 1e-9) {
-      throw httpErr(400, `Coil ${line.coil_no_uid}: qty ${useQty} exceeds available ${available}.`);
+    if (!(useQty > 0) && status !== "consumed") {
+      throw httpErr(400, `Coil ${line.coil_no_uid}: no available qty.`);
     }
+    if (!(lot > 0)) throw httpErr(400, `Coil ${line.coil_no_uid}: lot required.`);
 
     out.push({
       coil_no_uid: line.coil_no_uid,
-      qty: useQty,
+      qty: useQty > 0 ? useQty : Math.max(0, Number(line.qty) || 0),
       lot: Math.floor(lot),
-      consume: Boolean(line.consume),
+      consume,
       _coil: coil,
     });
   }
@@ -259,6 +307,8 @@ export async function consumePeCoilsViaIpr(lines = [], { actor = "user", jc = nu
   for (const line of todo) {
     const coil = line._coil || (await findCoilByUid(line.coil_no_uid));
     if (!coil) throw httpErr(400, `Coil ${line.coil_no_uid} not found for consume.`);
+    // Already consumed coil — select/show only, never IPR again.
+    if (String(coil.status || "").toLowerCase() === "consumed") continue;
     const original = Number(coil.qty);
     const used = Number(line.qty) || 0;
     if (!(original > 0)) throw httpErr(400, `Coil ${line.coil_no_uid} has no qty to consume.`);
@@ -274,13 +324,28 @@ export async function consumePeCoilsViaIpr(lines = [], { actor = "user", jc = nu
       pjobcardno: jcKey(jc) || jcKey(coil.pjobcardno),
       out_uid: Number(coil.out_uid) > 0 ? Number(coil.out_uid) : null,
       macname: coil.macname || null,
+      // Same snapshot fields normal IPR consume keeps on the header/coil line
+      mrn_uid: coil.mrn_uid != null && String(coil.mrn_uid).trim() !== "" ? String(coil.mrn_uid).trim() : null,
+      mrn_no: coil.mrn_no ?? null,
+      heat_no: coil.heat_no || null,
+      item_code: coil.item_code || null,
+      item_desc: coil.item_desc || null,
+      acc_name: coil.acc_name || null,
     });
   }
+
+  if (!coilLines.length) return { created: 0 };
+
+  const mrnUids = [...new Set(coilLines.map((c) => c.mrn_uid).filter(Boolean))];
+  const peReason = docno ? `PE consume #${docno}` : "PE consume";
 
   const row = await insertInProcessRequest({
     type: IPR_TYPE.CONSUME,
     stage: IPR_STAGE.CONSUMED,
-    reason: docno ? `PE consume #${docno}` : "PE consume",
+    reason: peReason,
+    remarks: peReason,
+    // Match RM Store IPR create: header mrn_uid from coil(s)
+    mrn_uid: mrnUids.length === 1 ? mrnUids[0] : mrnUids.length > 1 ? mrnUids.join(" | ") : null,
     coils: coilLines.map((c) => ({
       coil_no_uid: c.coil_no_uid,
       original_qty: c.original_qty,
@@ -288,6 +353,7 @@ export async function consumePeCoilsViaIpr(lines = [], { actor = "user", jc = nu
       pjobcardno: c.pjobcardno,
       out_uid: c.out_uid,
       macname: c.macname,
+      mrn_uid: c.mrn_uid,
     })),
     approved: true,
     approved_by: actor,
