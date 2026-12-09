@@ -1089,22 +1089,17 @@ export const findInProcessRequests = async (options = {}) => {
         merged.type !== IPR_TYPE.REASSIGN
           ? priorReassignTargetJc(historyByUid, lines[0]?.coil_no_uid, row.ipr_uid)
           : null;
-      // Prefer IPR coils JSON snapshot — never overwrite with latest Store Out / Issue.
-      const lineMac =
-        str(lines.find((c) => str(c.macname) || str(c.source_macname))?.macname) ||
-        str(lines.find((c) => str(c.source_macname))?.source_macname);
+      // Approved Register stays on the IPR snapshot. Issue fills drafts only.
       const snapJc = str(merged.pjobcardno);
-      const snapMac = str(merged.macname) || lineMac;
-      const jc =
-        snapJc ||
-        prior ||
-        (merged.type !== IPR_TYPE.REASSIGN ? fromIssue.pjobcardno : null);
+      const snapMac = str(merged.macname);
+      const allowIssue = merged.approved !== true && merged.type !== IPR_TYPE.REASSIGN;
+      const jc = snapJc || prior || (allowIssue ? fromIssue.pjobcardno : null);
       merged = {
         ...merged,
         ...(jc ? { pjobcardno: jc } : {}),
         ...(snapMac
           ? { macname: snapMac }
-          : merged.type !== IPR_TYPE.REASSIGN && fromIssue.macname
+          : allowIssue && fromIssue.macname
             ? { macname: fromIssue.macname }
             : {}),
         ...(!str(merged.fg_item_code) &&
@@ -1126,7 +1121,7 @@ export const findInProcessRequests = async (options = {}) => {
     return merged;
   });
 
-  /** Register list — IPR DB snapshot first; Issue only fills blanks (never after new Store Out). */
+  /** Register list — approved rows use the IPR snapshot. Issue fills unapproved drafts only. */
 
   if (applyRegisterEnrich && data.length) {
     const prodJcs = [

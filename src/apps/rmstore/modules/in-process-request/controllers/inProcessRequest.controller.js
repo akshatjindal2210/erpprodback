@@ -131,6 +131,12 @@ const trimOrNull = (v) => {
   return s || null;
 };
 
+function sameJc(a, b) {
+  const x = trimOrNull(a);
+  const y = trimOrNull(b);
+  return Boolean(x && y && x.toUpperCase() === y.toUpperCase());
+}
+
 /** Keep JC / machine / out_uid from prior IPR coils when FE receive/edit payload omits them. */
 function mergeIprCoilShopFloorSnapshot(incoming, previous = []) {
   const prevByUid = new Map(normalizeCoils(previous).map((c) => [String(c.coil_no_uid || "").trim().toLowerCase(), c]));
@@ -153,47 +159,44 @@ function mergeIprCoilShopFloorSnapshot(incoming, previous = []) {
   });
 }
 
+async function outUidForCoilLine(c) {
+  let outUid = Number(c.out_uid) > 0 ? Number(c.out_uid) : null;
+  if (outUid) return outUid;
+  const coil = await findCoilByUid(c.coil_no_uid);
+  outUid = Number(coil?.out_uid) > 0 ? Number(coil.out_uid) : null;
+  if (outUid) return outUid;
+  const hist = await findLatestOutUidForCoil(c.coil_no_uid);
+  return Number(hist?.out_uid) > 0 ? Number(hist.out_uid) : null;
+}
+
 /**
- * Write-time stamp: fill blank JC/mac/out_uid from the coil's Issue/Store Out once.
- * Saved on IPR row so Register never depends on a later Store Out approve.
+ * Create copies the coil's current Store Out onto the IPR once.
+ * Edit only backfills a missing out_uid — saved JC / machine stay as written.
  */
-async function stampIprCoilShopFloorSnapshot(coils = []) {
+async function stampIprCoilShopFloorSnapshot(coils = [], { fromIssue = false } = {}) {
   const lines = normalizeCoils(coils);
   if (!lines.length) return lines;
-  // Reassign lines always restamp from Issue (Pending may send balance/target JC as pjobcardno).
-  const needsStamp = lines.some(
-    (c) =>
-      c.reassign === true ||
-      !trimOrNull(c.macname) ||
-      !trimOrNull(c.pjobcardno) ||
-      !(Number(c.out_uid) > 0)
-  );
-  if (!needsStamp) return lines;
+
+  if (!fromIssue) {
+    if (lines.every((c) => Number(c.out_uid) > 0)) return lines;
+    const out = [];
+    for (const c of lines) {
+      const outUid = await outUidForCoilLine(c);
+      out.push({ ...c, ...(outUid ? { out_uid: outUid } : {}) });
+    }
+    return out;
+  }
 
   const irByCoil = await findIssueRequestRegisterMetaByCoilUids(lines.map((c) => c.coil_no_uid));
   const out = [];
   for (const c of lines) {
     const key = String(c.coil_no_uid || "").trim().toLowerCase();
     const hit = irByCoil.get(key);
-    const forceSource = c.reassign === true;
-    let outUid = Number(c.out_uid) > 0 ? Number(c.out_uid) : null;
-    if (!outUid) {
-      const coil = await findCoilByUid(c.coil_no_uid);
-      outUid = Number(coil?.out_uid) > 0 ? Number(coil.out_uid) : null;
-      if (!outUid) {
-        const hist = await findLatestOutUidForCoil(c.coil_no_uid);
-        outUid = Number(hist?.out_uid) > 0 ? Number(hist.out_uid) : null;
-      }
-    }
+    const outUid = await outUidForCoilLine(c);
     out.push({
       ...c,
-      // Reassign: coil.pjobcardno/mac = SOURCE (Issue). Target only on reassign_jc.
-      pjobcardno: forceSource
-        ? trimOrNull(hit?.pjobcardno) || trimOrNull(c.pjobcardno) || null
-        : trimOrNull(c.pjobcardno) || trimOrNull(hit?.pjobcardno) || null,
-      macname: forceSource
-        ? trimOrNull(hit?.macname) || trimOrNull(c.macname) || null
-        : trimOrNull(c.macname) || trimOrNull(hit?.macname) || null,
+      pjobcardno: trimOrNull(hit?.pjobcardno) || trimOrNull(c.pjobcardno) || null,
+      macname: trimOrNull(hit?.macname) || trimOrNull(c.macname) || null,
       ...(outUid ? { out_uid: outUid } : {}),
     });
   }
@@ -270,22 +273,20 @@ function buildRecordFields(body = {}, prev = null) {
     coilsOut = coils.map((c) => {
       if (c.reassign !== true) return c;
       const key = String(c.coil_no_uid || "").trim().toLowerCase();
-      const prevLine = prevByUid.get(key);
+      const prevLine = prevByUid.get(key) || {};
       const target = trimOrNull(targetGuess);
-      const incomingJc = trimOrNull(c.pjobcardno);
-      // Prefer previous source; if FE sent target JC on the coil line, clear it (stamp fills Issue source).
-      const sourceJc =
-        trimOrNull(prevLine?.pjobcardno) ||
-        (target && incomingJc && incomingJc.toUpperCase() === target.toUpperCase()
-          ? null
-          : incomingJc);
+      const pickJc = (...vals) => trimOrNull(vals.find((v) => trimOrNull(v) && !sameJc(v, target)));
+      // previous_coils on create is a copy of the payload — ignore it when it is the target JC.
+      const sourceJc = pickJc(c.source_pjobcardno, prevLine.pjobcardno, prevLine.source_pjobcardno, c.pjobcardno);
+      const sourceMac =
+        trimOrNull(c.source_macname) ||
+        (sourceJc && sameJc(prevLine.pjobcardno, sourceJc) ? trimOrNull(prevLine.macname) : null) ||
+        (sourceJc && sameJc(c.pjobcardno, sourceJc) ? trimOrNull(c.macname) : null) ||
+        null;
       return {
         ...c,
-        ...(sourceJc ? { pjobcardno: sourceJc } : { pjobcardno: null }),
-        macname:
-          trimOrNull(prevLine?.macname) ||
-          (sourceJc ? trimOrNull(c.macname) : null) ||
-          null,
+        pjobcardno: sourceJc,
+        macname: sourceMac,
       };
     });
   }
@@ -1984,9 +1985,10 @@ export const createInProcessRequest = async (req, res) => {
     }
 
     let incomingApproved = normalizeApprovedInput(req.body?.approved);
-    const stampedCoils = await stampIprCoilShopFloorSnapshot(fields.coils);
+    const stampedCoils = await stampIprCoilShopFloorSnapshot(fields.coils, { fromIssue: true });
     const stampedPrevious = await stampIprCoilShopFloorSnapshot(
-      fields.previous_coils?.length ? fields.previous_coils : stampedCoils
+      fields.previous_coils?.length ? fields.previous_coils : stampedCoils,
+      { fromIssue: true }
     );
     const record = {
       ...fields,
@@ -2143,7 +2145,7 @@ export const updateInProcessRequestCtrl = async (req, res) => {
       body.attachments = [...(Array.isArray(body.attachments) ? body.attachments : []), ...paths];
     }
     const fields = buildRecordFields(body, existing);
-    // Edit must not wipe JC/mac/out_uid; then stamp blanks from Issue once for Register stability.
+    // Edit keeps the saved JC / machine. Stamp only fills a missing out_uid.
     if (Array.isArray(fields.coils) && fields.coils.length) {
       fields.coils = mergeIprCoilShopFloorSnapshot(fields.coils, existing.coils);
       fields.coils = await stampIprCoilShopFloorSnapshot(fields.coils);

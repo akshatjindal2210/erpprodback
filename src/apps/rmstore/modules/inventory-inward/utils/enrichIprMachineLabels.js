@@ -34,6 +34,14 @@ function normalizeJcKey(jc) {
     .toUpperCase();
 }
 
+function firstCoilField(coils, field) {
+  for (const c of coils || []) {
+    const v = String(c?.[field] || "").trim();
+    if (v) return v;
+  }
+  return null;
+}
+
 function coilMeta(macMap, coilUid) {
   if (!coilUid) return null;
   const key = String(coilUid).trim();
@@ -67,6 +75,33 @@ export async function enrichIprWithMachineLabels(rows = []) {
   ]);
 
   return list.map((row) => {
+    const existingMac = String(row.macname || "").trim();
+    const existingJc = String(row.pjobcardno || "").trim();
+    const targetKey = normalizeJcKey(
+      row.reassign_jc && typeof row.reassign_jc === "object"
+        ? row.reassign_jc.pjobcardno
+        : row.reassign_jc
+    );
+    const isReassign = String(row.type || "").toLowerCase() === "reassign" && !!targetKey;
+
+    // Approved history: saved IPR snapshot only. Live Store Out must not rewrite it.
+    if (row.approved === true) {
+      let pjobcardno = existingJc || firstCoilField(row.coils, "pjobcardno");
+      let macname = existingMac || firstCoilField(row.coils, "macname");
+      if (isReassign && pjobcardno && normalizeJcKey(pjobcardno) === targetKey) {
+        const alt = (row.coils || []).find(
+          (c) => c?.pjobcardno && normalizeJcKey(c.pjobcardno) !== targetKey
+        );
+        pjobcardno = alt ? String(alt.pjobcardno).trim() : null;
+        if (!existingMac) macname = alt?.macname ? String(alt.macname).trim() : null;
+      }
+      return {
+        ...row,
+        macname: macname || null,
+        pjobcardno: pjobcardno || null,
+      };
+    }
+
     const macs = new Set();
     const jcs = new Set();
 
@@ -75,91 +110,45 @@ export async function enrichIprWithMachineLabels(rows = []) {
       const meta = coilMeta(macMap, c.coil_no_uid);
       const fromCoilMac = meta?.macname || null;
       const fromCoilJc = meta?.pjobcardno || null;
-      const existingJc = String(c.pjobcardno || "").trim();
-      const existingMac = String(c.macname || "").trim();
-      const fromJcMac = jcMacMap.get(normalizeJcKey(existingJc || fromCoilJc));
-
-      // Fill empty only — keep snapshotted values on working IPRs.
-      const pjobcardno = existingJc || fromCoilJc || null;
-      const macname = existingMac || fromCoilMac || fromJcMac || null;
+      const existingLineJc = String(c.pjobcardno || "").trim();
+      const existingLineMac = String(c.macname || "").trim();
+      const fromJcMac = jcMacMap.get(normalizeJcKey(existingLineJc || fromCoilJc));
+      const pjobcardno = existingLineJc || fromCoilJc || null;
+      const macname = existingLineMac || fromCoilMac || fromJcMac || null;
 
       if (pjobcardno) jcs.add(pjobcardno);
       if (macname) macs.add(macname);
-
-      if (pjobcardno === existingJc && macname === existingMac) return c;
+      if (pjobcardno === existingLineJc && macname === existingLineMac) return c;
       return {
         ...c,
-        ...(pjobcardno && !existingJc ? { pjobcardno } : {}),
-        ...(macname && !existingMac ? { macname } : {}),
+        ...(pjobcardno && !existingLineJc ? { pjobcardno } : {}),
+        ...(macname && !existingLineMac ? { macname } : {}),
       };
     };
 
     const coils = (row.coils || []).map(tagCoil);
     const previous_coils = (row.previous_coils || []).map(tagCoil);
 
-    const savedCoilsHaveJc = (row.coils || []).some((c) => String(c?.pjobcardno || "").trim());
-    const savedCoilsHaveMac = (row.coils || []).some((c) => String(c?.macname || "").trim());
-    const existingMac = String(row.macname || "").trim();
-    const existingJc = String(row.pjobcardno || "").trim();
-    const rowJcFrozen = Boolean(existingJc || savedCoilsHaveJc);
-    const rowMacFrozen = Boolean(existingMac || savedCoilsHaveMac);
-    // Approved IPR with saved JC/mac — never refresh from latest Store Out (history must stay).
-    const stage = String(row.downstream || row.stage || "").toLowerCase();
-    const snapshotFrozen =
-      row.approved === true &&
-      (rowJcFrozen ||
-        rowMacFrozen ||
-        stage === "store_in_done" ||
-        stage === "consumed" ||
-        stage === "store_out_done" ||
-        stage === "pending_store_in");
-
-    if ((!rowJcFrozen || !rowMacFrozen) && !snapshotFrozen) {
-      for (const uid of collectCoilUidsFromIpr(row)) {
-        const meta = coilMeta(macMap, uid);
-        if (!rowMacFrozen && meta?.macname) macs.add(meta.macname);
-        if (!rowJcFrozen && meta?.pjobcardno) jcs.add(meta.pjobcardno);
-      }
+    for (const uid of collectCoilUidsFromIpr(row)) {
+      const meta = coilMeta(macMap, uid);
+      if (meta?.macname) macs.add(meta.macname);
+      if (meta?.pjobcardno) jcs.add(meta.pjobcardno);
     }
-    if (!snapshotFrozen) {
-      for (const jc of collectJobCardsFromIpr(row)) {
-        const m = jcMacMap.get(normalizeJcKey(jc));
-        if (m) macs.add(m);
-        if (jc) jcs.add(String(jc).trim());
-      }
+    for (const jc of collectJobCardsFromIpr(row)) {
+      const m = jcMacMap.get(normalizeJcKey(jc));
+      if (m) macs.add(m);
+      if (jc) jcs.add(String(jc).trim());
     }
-
     if (existingMac) macs.add(existingMac);
     if (existingJc) jcs.add(existingJc);
 
-    const targetKey = normalizeJcKey(
-      row.reassign_jc && typeof row.reassign_jc === "object"
-        ? row.reassign_jc.pjobcardno
-        : row.reassign_jc
-    );
-    const isReassign = String(row.type || "").toLowerCase() === "reassign" && !!targetKey;
-
-    // Reassign: Job Card column = SOURCE only (never the target reassign_jc).
     let pjobcardno = existingJc || null;
     let macname = existingMac || null;
-    if (snapshotFrozen || rowMacFrozen || rowJcFrozen) {
-      // Keep IPR DB / summarize snapshot — Store Out approve must not rewrite Register.
-      if (!macname && savedCoilsHaveMac) {
-        macname =
-          String((row.coils || []).find((c) => String(c?.macname || "").trim())?.macname || "").trim() ||
-          null;
-      }
-      if (!pjobcardno && savedCoilsHaveJc) {
-        pjobcardno =
-          String((row.coils || []).find((c) => String(c?.pjobcardno || "").trim())?.pjobcardno || "").trim() ||
-          null;
-      }
-    } else if (isReassign) {
+    if (isReassign) {
       const candidates = [...jcs].filter((jc) => normalizeJcKey(jc) !== targetKey);
       if (!pjobcardno || normalizeJcKey(pjobcardno) === targetKey) {
         pjobcardno = candidates[0] || null;
       }
-      // Don't invent source from live coil if it only resolves to target.
       if (pjobcardno && normalizeJcKey(pjobcardno) === targetKey) pjobcardno = null;
       if (!macname && pjobcardno) {
         macname = jcMacMap.get(normalizeJcKey(pjobcardno)) || [...macs].find(Boolean) || null;
