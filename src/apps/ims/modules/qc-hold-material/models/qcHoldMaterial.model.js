@@ -216,45 +216,15 @@ export const findQcHoldMaterialByIdForTxLog = async (hold_id) => {
   return rows[0] || null;
 };
 
-export const findQcHoldMaterialsForTxLog = async ({
-  from_date = null,
-  to_date = null,
-  search = null,
-  limit = 2000,
-} = {}) => {
-  const values = [];
-  let i = 1;
-  const conditions = ["1=1"];
-
-  if (from_date) {
-    values.push(from_date);
-    conditions.push(`COALESCE(q.deleted_at, q.updated_at, q.created_at) >= $${i++}`);
-  }
-  if (to_date) {
-    values.push(to_date);
-    conditions.push(`q.created_at <= $${i++}`);
-  }
-  if (search) {
-    values.push(`%${search}%`);
-    conditions.push(`(
-      CAST(q.hold_id AS TEXT) ILIKE $${i} OR
-      COALESCE(q.packing_number::text, '') ILIKE $${i} OR
-      CAST(q.item_dcode AS TEXT) ILIKE $${i} OR
-      COALESCE(q.reason, '') ILIKE $${i} OR
-      COALESCE(q.created_by::text, '') ILIKE $${i}
-    )`);
-    i++;
-  }
-
+/** Recent holds, including soft-deleted. Date and text search happen after events are expanded. */
+export const findQcHoldMaterialsForTxLog = async ({ limit = 2000 } = {}) => {
   const safeLimit = Math.min(5000, Math.max(1, parseInt(limit, 10) || 2000));
-  values.push(safeLimit);
   return dbQuery(
     `SELECT ${TX_LOG_FIELDS.join(", ")}
      FROM ${TABLE} q
-     WHERE ${conditions.join(" AND ")}
      ORDER BY COALESCE(q.updated_at, q.created_at) DESC
-     LIMIT $${i}`,
-    values
+     LIMIT $1`,
+    [safeLimit]
   );
 };
 

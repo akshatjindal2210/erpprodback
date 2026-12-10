@@ -490,6 +490,8 @@ export function slimPendingShopFloorRow(row) {
     pending_jc_macname: row.pending_jc_macname ?? null,
     pjobcardno: row.pjobcardno ?? null,
     macname: row.macname ?? null,
+    current_assignment_pjobcardno: row.current_assignment_pjobcardno ?? row.pjobcardno ?? null,
+    current_assignment_macname: row.current_assignment_macname ?? row.macname ?? null,
     reassign_target_pjobcardno: row.reassign_target_pjobcardno ?? null,
     reassign_target_macname: row.reassign_target_macname ?? null,
     job_card_assignments: assignments?.length ? assignments : null,
@@ -549,6 +551,14 @@ export async function enrichPendingShopFloorDisplay(rows = []) {
       fg_item_code: meta?.fg_item_code || row.fg_item_code || null,
       fg_item_desc: meta?.fg_item_desc ?? row.fg_item_desc ?? null,
       ...(pendingMac && displayJc ? { pending_jc_macname: pendingMac } : {}),
+      ...(displayJc
+        ? {
+            pjobcardno: displayJc,
+            macname: pendingMac || row.macname || null,
+            current_assignment_pjobcardno: displayJc,
+            current_assignment_macname: pendingMac || row.macname || null,
+          }
+        : {}),
       ...(last?.target_jc || targetJc
         ? {
             reassign_target_pjobcardno: targetJc || last?.target_jc,

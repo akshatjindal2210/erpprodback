@@ -40,7 +40,6 @@ import { sanitizeSearch } from "../../../../core/lib/utils/helper/helper.js";
 import { applyApprovalUpdateFields, applyApprovalWorkflow, auditUserName, normalizeApprovedInput } from "../../../../core/lib/utils/auth/approval.js";
 import { parsePositiveIntId } from "../../../../core/lib/utils/query/parseId.js";
 import { findCoils, findCoilByUid, revertCoilsConsumed, markCoilsInProcessRejectionPending, revertCoilsInProcessRejection, restoreCoilsToShopFloorOut, releaseCoilFromIprRejectionHoldForStoreIn, processStoreInReturnCoils, revertStoreInReturnCoils, processConsumeCoils, findLatestOutUidForCoil, enrichPendingShopFloorDisplay, slimPendingShopFloorRow } from "../../coil/models/coil.model.js";
-import { findIssueRequestRegisterMetaByCoilUids } from "../../issue-request/models/issueRequestJobCard.model.js";
 import { findQcCheck, findQcCheckItems, findQcChecks } from "../../qc-check/models/qcCheck.model.js";
 import { formatExpected } from "../../../lib/utils/qc/evaluateSpec.js";
 import { logCoilTransactionSafe } from "../../../lib/utils/transactions/logCoilTransaction.js";
@@ -131,76 +130,18 @@ const trimOrNull = (v) => {
   return s || null;
 };
 
-function sameJc(a, b) {
-  const x = trimOrNull(a);
-  const y = trimOrNull(b);
-  return Boolean(x && y && x.toUpperCase() === y.toUpperCase());
-}
-
-/** Keep JC / machine / out_uid from prior IPR coils when FE receive/edit payload omits them. */
-function mergeIprCoilShopFloorSnapshot(incoming, previous = []) {
+/** Keep IPR snapshot fields when Store In payload only sends qty/uid lines. */
+function mergeStoreInSnapshotLines(incoming = [], previous = []) {
   const prevByUid = new Map(normalizeCoils(previous).map((c) => [String(c.coil_no_uid || "").trim().toLowerCase(), c]));
   return normalizeCoils(incoming).map((c) => {
     const prev = prevByUid.get(String(c.coil_no_uid || "").trim().toLowerCase()) || {};
-    const pjobcardno =
-      trimOrNull(c.pjobcardno) ||
-      trimOrNull(prev.pjobcardno) ||
-      trimOrNull(prev.source_pjobcardno);
-    const macname = trimOrNull(c.macname) || trimOrNull(prev.macname) || trimOrNull(prev.source_macname);
-    const outRaw = c.out_uid ?? prev.out_uid;
-    const outUid = outRaw != null && outRaw !== "" ? Number(outRaw) : null;
     return {
-      ...prev,
       ...c,
-      ...(pjobcardno ? { pjobcardno } : {}),
-      ...(macname ? { macname } : {}),
-      ...(Number.isFinite(outUid) && outUid > 0 ? { out_uid: outUid } : {}),
+      pjobcardno: trimOrNull(c.pjobcardno) || trimOrNull(prev.pjobcardno) || null,
+      macname: trimOrNull(c.macname) || trimOrNull(prev.macname) || null,
+      out_uid: c.out_uid ?? prev.out_uid ?? null,
     };
   });
-}
-
-async function outUidForCoilLine(c) {
-  let outUid = Number(c.out_uid) > 0 ? Number(c.out_uid) : null;
-  if (outUid) return outUid;
-  const coil = await findCoilByUid(c.coil_no_uid);
-  outUid = Number(coil?.out_uid) > 0 ? Number(coil.out_uid) : null;
-  if (outUid) return outUid;
-  const hist = await findLatestOutUidForCoil(c.coil_no_uid);
-  return Number(hist?.out_uid) > 0 ? Number(hist.out_uid) : null;
-}
-
-/**
- * Create copies the coil's current Store Out onto the IPR once.
- * Edit only backfills a missing out_uid — saved JC / machine stay as written.
- */
-async function stampIprCoilShopFloorSnapshot(coils = [], { fromIssue = false } = {}) {
-  const lines = normalizeCoils(coils);
-  if (!lines.length) return lines;
-
-  if (!fromIssue) {
-    if (lines.every((c) => Number(c.out_uid) > 0)) return lines;
-    const out = [];
-    for (const c of lines) {
-      const outUid = await outUidForCoilLine(c);
-      out.push({ ...c, ...(outUid ? { out_uid: outUid } : {}) });
-    }
-    return out;
-  }
-
-  const irByCoil = await findIssueRequestRegisterMetaByCoilUids(lines.map((c) => c.coil_no_uid));
-  const out = [];
-  for (const c of lines) {
-    const key = String(c.coil_no_uid || "").trim().toLowerCase();
-    const hit = irByCoil.get(key);
-    const outUid = await outUidForCoilLine(c);
-    out.push({
-      ...c,
-      pjobcardno: trimOrNull(hit?.pjobcardno) || trimOrNull(c.pjobcardno) || null,
-      macname: trimOrNull(hit?.macname) || trimOrNull(c.macname) || null,
-      ...(outUid ? { out_uid: outUid } : {}),
-    });
-  }
-  return out;
 }
 
 /**
@@ -273,20 +214,15 @@ function buildRecordFields(body = {}, prev = null) {
     coilsOut = coils.map((c) => {
       if (c.reassign !== true) return c;
       const key = String(c.coil_no_uid || "").trim().toLowerCase();
-      const prevLine = prevByUid.get(key) || {};
+      const prevLine = prevByUid.get(key);
+      const sourceJc = trimOrNull(prevLine?.pjobcardno);
       const target = trimOrNull(targetGuess);
-      const pickJc = (...vals) => trimOrNull(vals.find((v) => trimOrNull(v) && !sameJc(v, target)));
-      // previous_coils on create is a copy of the payload — ignore it when it is the target JC.
-      const sourceJc = pickJc(c.source_pjobcardno, prevLine.pjobcardno, prevLine.source_pjobcardno, c.pjobcardno);
-      const sourceMac =
-        trimOrNull(c.source_macname) ||
-        (sourceJc && sameJc(prevLine.pjobcardno, sourceJc) ? trimOrNull(prevLine.macname) : null) ||
-        (sourceJc && sameJc(c.pjobcardno, sourceJc) ? trimOrNull(c.macname) : null) ||
-        null;
+      // Keep coil.pjobcardno as SOURCE; target lives on reassign_jc only.
+      if (!sourceJc || !target || sourceJc.toUpperCase() === target.toUpperCase()) return c;
       return {
         ...c,
         pjobcardno: sourceJc,
-        macname: sourceMac,
+        macname: trimOrNull(prevLine?.macname) || c.macname || null,
       };
     });
   }
@@ -409,16 +345,6 @@ async function assertConsumeReassignRules(fields, user) {
 
   for (const line of reassignLines) {
     const coilUid = String(line.coil_no_uid || "").trim();
-    // Balance already queued for Store In — receive first; do not reassign the same coil.
-    const pendingSi = await findPendingStoreInForCoil(coilUid);
-    if (pendingSi?.ipr_uid) {
-      throw Object.assign(
-        new Error(
-          `Coil ${coilUid} has balance in Store In Pending (IPR #${pendingSi.ipr_uid}). Receive it first — cannot reassign.`
-        ),
-        { status: 400 }
-      );
-    }
     // Target JC lives on header `reassign_jc` (coil.pjobcardno is SOURCE / main).
     const targetJc = String(reassignJcNo(fields.reassign_jc) || line.reassign_target_pjobcardno || "").trim();
     const jcMeta = jcByNo.get(toUpperTrim(targetJc));
@@ -693,18 +619,16 @@ async function assertCoilsConsumable(coils = [], iprUid = null) {
     }
     const status = String(coil.status || "active").toLowerCase();
     if (isIssuedToShopFloor(coil)) {
-      // Already queued for Store In receive — do not allow another consume/return on the same coil.
+      // Rejected coil waiting for Store In receive — must come back to store, not be consumed.
       const pending = await findPendingStoreInForCoil(c.coil_no_uid);
-      if (pending?.ipr_uid && (!iprUid || Number(pending.ipr_uid) !== Number(iprUid))) {
-        const rejectionId =
-          normalizeRequestType(pending?.request_type) === IPR_REQUEST_TYPE.REJECTION && pending?.ipr_uid
-            ? pending.ipr_uid
-            : parseRejectionIprUidFromAutoStoreInRemarks(pending?.remarks);
+      const rejectionId =
+        normalizeRequestType(pending?.request_type) === IPR_REQUEST_TYPE.REJECTION && pending?.ipr_uid
+          ? pending.ipr_uid
+          : parseRejectionIprUidFromAutoStoreInRemarks(pending?.remarks);
+      if (rejectionId) {
         throw Object.assign(
           new Error(
-            rejectionId
-              ? `Coil ${c.coil_no_uid} is rejected (IPR #${rejectionId}) and queued in Store In Pending (IPR #${pending.ipr_uid}). Receive it in Store In; it cannot be consumed.`
-              : `Coil ${c.coil_no_uid} is already queued in Store In Pending (IPR #${pending.ipr_uid}). Receive that entry first — do not submit return/consume again.`
+            `Coil ${c.coil_no_uid} is rejected (IPR #${rejectionId}) and queued in Store In Pending (IPR #${pending.ipr_uid}). Receive it in Store In; it cannot be consumed.`
           ),
           { status: 400 }
         );
@@ -1329,24 +1253,15 @@ async function recordConsumeFromStoreInReturn(storeInRow, consumedLines = [], us
   const lines = (consumedLines || []).filter((c) => Number(c.consumed_qty) > 0);
   if (!lines.length) return null;
 
-  const snapByUid = new Map(
-    normalizeCoils(storeInRow.coils).map((c) => [String(c.coil_no_uid || "").trim().toLowerCase(), c])
-  );
-  const coils = lines.map((c) => {
-    const snap = snapByUid.get(String(c.coil_no_uid || "").trim().toLowerCase()) || {};
-    return {
-      coil_no_uid: c.coil_no_uid,
-      qty: Number(c.consumed_qty) || 0,
-      original_qty: Number(c.original_qty) || 0,
-      consumed_qty: Number(c.consumed_qty) || 0,
-      remaining_qty: 0,
-      mrn_no: c.mrn_no ?? snap.mrn_no ?? null,
-      partial: Boolean(c.partial),
-      pjobcardno: snap.pjobcardno || null,
-      macname: snap.macname || null,
-      out_uid: snap.out_uid ?? null,
-    };
-  });
+  const coils = lines.map((c) => ({
+    coil_no_uid: c.coil_no_uid,
+    qty: Number(c.consumed_qty) || 0,
+    original_qty: Number(c.original_qty) || 0,
+    consumed_qty: Number(c.consumed_qty) || 0,
+    remaining_qty: 0,
+    mrn_no: c.mrn_no ?? null,
+    partial: Boolean(c.partial),
+  }));
 
   const previous_coils = coils.map((c) => ({
     ...c,
@@ -1805,7 +1720,7 @@ export const getPendingShopFloor = async (req, res) => {
       order: "ASC",
     });
     const result = await findCoils({
-      filters: { shop_floor: true, exclude_pending_store_in: true },
+      filters: { shop_floor: true },
       search: sanitizeSearch(search),
       page,
       limit,
@@ -1880,21 +1795,20 @@ export const completeStoreInCtrl = async (req, res) => {
         },
         existing
       );
-      // Receive qty update must not wipe JC/machine/out_uid snapshot already on the IPR.
-      fields.coils = mergeIprCoilShopFloorSnapshot(fields.coils, existing.coils);
-      fields.previous_coils = mergeIprCoilShopFloorSnapshot(
-        fields.previous_coils?.length ? fields.previous_coils : fields.coils,
+      const mergedCoils = mergeStoreInSnapshotLines(fields.coils, existing.coils);
+      const mergedPreviousCoils = mergeStoreInSnapshotLines(
+        fields.previous_coils?.length ? fields.previous_coils : mergedCoils,
         existing.previous_coils?.length ? existing.previous_coils : existing.coils
       );
-      await reconcileCoilsForStoreInReceive(fields.coils, id, user, req);
+      await reconcileCoilsForStoreInReceive(mergedCoils, id, user, req);
       try {
-        await assertCoilsForStoreInReturn(fields.coils, id);
+        await assertCoilsForStoreInReturn(mergedCoils, id);
       } catch (e) {
         return res.status(e.status || 400).json({ success: false, message: e.message });
       }
       await updateInProcessRequest(id, {
-        coils: fields.coils,
-        previous_coils: fields.previous_coils,
+        coils: mergedCoils,
+        previous_coils: mergedPreviousCoils,
         ...(isConsumeBalance ? {} : { proposed_coils: fields.proposed_coils }),
         scanned_coil_uids: fields.scanned_coil_uids,
         updated_by: user,
@@ -1985,23 +1899,12 @@ export const createInProcessRequest = async (req, res) => {
     }
 
     let incomingApproved = normalizeApprovedInput(req.body?.approved);
-    const stampedCoils = await stampIprCoilShopFloorSnapshot(fields.coils, { fromIssue: true });
-    const stampedPrevious = await stampIprCoilShopFloorSnapshot(
-      fields.previous_coils?.length ? fields.previous_coils : stampedCoils,
-      { fromIssue: true }
-    );
-    const record = {
-      ...fields,
-      coils: stampedCoils,
-      previous_coils: stampedPrevious,
-      created_by: user,
-      downstream: IPR_DOWNSTREAM.NONE,
-    };
+    const record = { ...fields, created_by: user, downstream: IPR_DOWNSTREAM.NONE };
     record.reassign_jc = await resolveReassignJcForWrite({
       type: fields.type,
       reassign_jc: fields.reassign_jc,
-      coils: record.coils,
-      previous_coils: record.previous_coils,
+      coils: fields.coils,
+      previous_coils: fields.previous_coils,
     });
     const isConsume = fields.request_type === IPR_REQUEST_TYPE.CONSUME;
     const isRejection = fields.request_type === IPR_REQUEST_TYPE.REJECTION;
@@ -2145,18 +2048,6 @@ export const updateInProcessRequestCtrl = async (req, res) => {
       body.attachments = [...(Array.isArray(body.attachments) ? body.attachments : []), ...paths];
     }
     const fields = buildRecordFields(body, existing);
-    // Edit keeps the saved JC / machine. Stamp only fills a missing out_uid.
-    if (Array.isArray(fields.coils) && fields.coils.length) {
-      fields.coils = mergeIprCoilShopFloorSnapshot(fields.coils, existing.coils);
-      fields.coils = await stampIprCoilShopFloorSnapshot(fields.coils);
-    }
-    if (Array.isArray(fields.previous_coils) && fields.previous_coils.length) {
-      fields.previous_coils = mergeIprCoilShopFloorSnapshot(
-        fields.previous_coils,
-        existing.previous_coils?.length ? existing.previous_coils : existing.coils
-      );
-      fields.previous_coils = await stampIprCoilShopFloorSnapshot(fields.previous_coils);
-    }
     try {
       validate(fields);
       await assertConsumeReassignRules(fields, req.user);

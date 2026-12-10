@@ -192,6 +192,10 @@ const FIELD_LABELS = {
   coil_count: "Coil count",
   mrn_uid: "MRN UID",
   approved: "Approved",
+  pjobcardno: "Job card",
+  macname: "Machine",
+  request_type: "Request type",
+  downstream: "Downstream",
 };
 
 function entityLabel(entity) {

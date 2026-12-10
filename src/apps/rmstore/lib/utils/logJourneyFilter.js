@@ -17,6 +17,7 @@ export function appendCoilJourneyCondition(conditions, values, journey, startInd
   const prefixIdx = startIndex + 1;
   const containsIdx = startIndex + 2;
   values.push(j, `${j}%`, `%${j}%`);
+  const IPR = T.IN_PROCESS_REQUEST;
   conditions.push(`(
     c.coil_no_uid = $${exactIdx}
     OR c.coil_no_uid ILIKE $${prefixIdx}
@@ -28,6 +29,23 @@ export function appendCoilJourneyCondition(conditions, values, journey, startInd
     OR TRIM(COALESCE(m.item_code, '')) ILIKE $${exactIdx}
     OR COALESCE(jc.pjobcardno, '') ILIKE $${containsIdx}
     OR COALESCE(jc.macname, '') ILIKE $${containsIdx}
+    OR COALESCE(ipr_r.reassign_target_pjobcardno, '') ILIKE $${containsIdx}
+    OR COALESCE(ipr_r.reassign_source_pjobcardno, '') ILIKE $${containsIdx}
+    OR COALESCE(ipr_r.reassign_history::text, '') ILIKE $${containsIdx}
+    OR EXISTS (
+      SELECT 1
+      FROM ${IPR} ipr_j
+      CROSS JOIN LATERAL jsonb_array_elements(
+        CASE WHEN jsonb_typeof(ipr_j.coils) = 'array' THEN ipr_j.coils ELSE '[]'::jsonb END
+      ) AS ln
+      WHERE ipr_j.is_deleted = false
+        AND COALESCE(ipr_j.approved, false) = true
+        AND LOWER(TRIM(ln->>'coil_no_uid')) = LOWER(TRIM(c.coil_no_uid))
+        AND (
+          COALESCE(ln->>'pjobcardno', '') ILIKE $${containsIdx}
+          OR COALESCE(ipr_j.reassign_jc->>'pjobcardno', '') ILIKE $${containsIdx}
+        )
+    )
   )`);
   return startIndex + 3;
 }

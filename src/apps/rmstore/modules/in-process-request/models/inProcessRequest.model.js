@@ -546,8 +546,6 @@ export function normalizeCoils(coils) {
         out_uid: c.out_uid ?? null,
         pjobcardno: str(c.pjobcardno),
         macname: str(c.macname),
-        source_pjobcardno: str(c.source_pjobcardno),
-        source_macname: str(c.source_macname),
         reassign: c.reassign === true,
         reassign_rm_item_code: str(c.reassign_rm_item_code),
         status: str(c.status),
@@ -740,16 +738,7 @@ function resolveIprRegisterFromIssue(lines, coilIssueByUid) {
 
 function slimCoilLineForApi(c, { detail = false } = {}) {
   if (!c?.coil_no_uid) return null;
-  // List: keep JC/mac snapshot so Register enrich does not treat the row as blank.
-  if (!detail) {
-    const pjobcardno = str(c.pjobcardno) || str(c.source_pjobcardno);
-    const macname = str(c.macname) || str(c.source_macname);
-    return {
-      coil_no_uid: String(c.coil_no_uid),
-      ...(pjobcardno ? { pjobcardno } : {}),
-      ...(macname ? { macname } : {}),
-    };
-  }
+  if (!detail) return { coil_no_uid: String(c.coil_no_uid) };
   return {
     coil_no_uid: String(c.coil_no_uid),
     qty: num(c.qty),
@@ -820,13 +809,12 @@ export function summarizeRow(row, { coils, mode = "detail" } = {}) {
   const reassignNo = reassignJcNo(reassignJcObj);
   // Lot rejection: store coil (no JC) can be first — take JC / machine from the first shop-floor line.
   const jcLine = lines.find((c) => str(c.pjobcardno) || str(c.source_pjobcardno)) || first;
-  const macLine = lines.find((c) => str(c.macname) || str(c.source_macname)) || jcLine;
   const fromCoil = str(jcLine.pjobcardno) || str(jcLine.source_pjobcardno);
   const sourceJc =
     fromCoil && !(reassignNo && fromCoil.toUpperCase() === reassignNo.toUpperCase())
       ? fromCoil
       : null;
-  const sourceMac = str(macLine.macname) || str(macLine.source_macname) || null;
+  const sourceMac = str(jcLine.macname) || str(jcLine.source_macname) || null;
 
   const total_qty = isConsume
     ? originalSum
@@ -1089,28 +1077,21 @@ export const findInProcessRequests = async (options = {}) => {
         merged.type !== IPR_TYPE.REASSIGN
           ? priorReassignTargetJc(historyByUid, lines[0]?.coil_no_uid, row.ipr_uid)
           : null;
-      // Approved Register stays on the IPR snapshot. Issue fills drafts only.
-      const snapJc = str(merged.pjobcardno);
-      const snapMac = str(merged.macname);
-      const allowIssue = merged.approved !== true && merged.type !== IPR_TYPE.REASSIGN;
-      const jc = snapJc || prior || (allowIssue ? fromIssue.pjobcardno : null);
+      const jc = prior || (merged.type !== IPR_TYPE.REASSIGN ? fromIssue.pjobcardno : null);
       merged = {
         ...merged,
         ...(jc ? { pjobcardno: jc } : {}),
-        ...(snapMac
-          ? { macname: snapMac }
-          : allowIssue && fromIssue.macname
-            ? { macname: fromIssue.macname }
-            : {}),
-        ...(!str(merged.fg_item_code) &&
-        !str(merged.fg_item_desc) &&
-        (fromIssue.fg_item_code || fromIssue.fg_item_desc)
+        // No prior reassign → same as before (IR mac/FG). Prior → JC only; FG/mac from enrich below.
+        ...(!prior && merged.type !== IPR_TYPE.REASSIGN && fromIssue.macname
+          ? { macname: fromIssue.macname }
+          : {}),
+        ...(!prior && (fromIssue.fg_item_code || fromIssue.fg_item_desc)
           ? {
-              fg_item_code: fromIssue.fg_item_code ?? null,
-              fg_item_desc: fromIssue.fg_item_desc ?? null,
+              fg_item_code: merged.fg_item_code ?? fromIssue.fg_item_code ?? null,
+              fg_item_desc: merged.fg_item_desc ?? fromIssue.fg_item_desc ?? null,
             }
           : {}),
-        ...(!str(merged.item_code) && fromIssue.item_code
+        ...(fromIssue.item_code
           ? {
               item_code: fromIssue.item_code,
               item_desc: fromIssue.item_desc ?? merged.item_desc,
@@ -1121,7 +1102,34 @@ export const findInProcessRequests = async (options = {}) => {
     return merged;
   });
 
-  /** Register list — approved rows use the IPR snapshot. Issue fills unapproved drafts only. */
+  /** Register list — FG + machine from prdrunjc for the job card shown on the row (IR is fallback). */
+  if (applyRegisterEnrich && data.length) {
+    const registerDisplayJc = (row) => str(row.pjobcardno);
+    const registerJcs = [...new Set(data.map(registerDisplayJc).filter(Boolean))];
+    if (registerJcs.length) {
+      const [irByJc, prodByJc] = await Promise.all([
+        findIssueRequestRegisterMetaByPjobcardnos(registerJcs),
+        findProductionJcMetaByPjobcardnos(registerJcs),
+      ]);
+      data = data.map((row) => {
+        const jc = registerDisplayJc(row);
+        if (!jc) return row;
+        const key = productionJcMetaKey(jc);
+        const hit = mergePendingJcDisplayMeta(prodByJc.get(key), irByJc.get(key));
+        if (!hit.macname && !hit.fg_item_code && !hit.fg_item_desc) return row;
+        return {
+          ...row,
+          ...(hit.macname ? { macname: hit.macname } : {}),
+          ...(hit.fg_item_code || hit.fg_item_desc
+            ? {
+                fg_item_code: hit.fg_item_code ?? row.fg_item_code ?? null,
+                fg_item_desc: hit.fg_item_desc ?? row.fg_item_desc ?? null,
+              }
+            : {}),
+        };
+      });
+    }
+  }
 
   if (applyRegisterEnrich && data.length) {
     const prodJcs = [
@@ -1163,7 +1171,7 @@ export const findInProcessRequests = async (options = {}) => {
     }
   }
 
-  /** Pending tab — FG from JC; machine = saved / Issue (not live ERP); keep coil RM. */
+  /** Pending tab — FG/mac from JC; keep coil RM (do not overwrite from latest IR). */
   if (listSurface === "pending" && data.length) {
     const pendingDisplayJc = (row) => {
       if (row?.type === IPR_TYPE.REASSIGN && reassignJcNo(row.reassign_jc)) {
@@ -1181,14 +1189,12 @@ export const findInProcessRequests = async (options = {}) => {
         const jc = pendingDisplayJc(row);
         if (!jc) return row;
         const key = productionJcMetaKey(jc);
-        const irHit = irPending.get(key);
-        const hit = mergePendingJcDisplayMeta(prodPending.get(key), irHit);
-        const macname = str(row.macname) || str(irHit?.macname) || hit.macname || null;
-        if (!macname && !hit.fg_item_code && !hit.fg_item_desc) return row;
+        const hit = mergePendingJcDisplayMeta(prodPending.get(key), irPending.get(key));
+        if (!hit.macname && !hit.fg_item_code && !hit.fg_item_desc) return row;
         return {
           ...row,
           pjobcardno: jc,
-          ...(macname ? { macname } : {}),
+          ...(hit.macname ? { macname: hit.macname } : {}),
           ...(hit.fg_item_code || hit.fg_item_desc
             ? {
                 fg_item_code: hit.fg_item_code ?? row.fg_item_code ?? null,

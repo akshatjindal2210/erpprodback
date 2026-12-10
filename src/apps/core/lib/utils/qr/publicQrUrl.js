@@ -85,6 +85,13 @@ export async function resolveTrayQrPayload(row = {}) {
   );
 }
 
+/** Production route card → `?route_card=<JC>` (public URL) or plain JC number. */
+export async function resolveRouteCardQrPayload(row = {}) {
+  const jc = String(row?.jc_no || row?.pjobcardno || row?.route_card || "").trim();
+  if (!jc) return "";
+  return withPublicBase({ route_card: jc }, jc);
+}
+
 /** Production ROOT CARD (plan shift sticker) → `?root_card=…` (public URL) or plain uid. */
 export async function resolveRootCardQrPayload(row = {}) {
   const uid = String(row?.root_card || row?.uid || row?.mp_uid || "").trim();

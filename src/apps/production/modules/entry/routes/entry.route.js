@@ -10,10 +10,12 @@ import { approveProductionEntry, createProductionEntry, deleteProductionEntry, g
   listProductionEntryBinOptions, listProductionEntryBins, listProductionEntryCoilOptions, listProductionEntryJcsByMachine, listProductionEntryLinkedBins, listProductionEntryRunningJcs, scanProductionEntryBin, 
   scanProductionEntryCoil, updateProductionEntry,
 } from "../controllers/entry.controller.js";
+import { getRouteCard } from "../controllers/routeCard.controller.js";
 
 const router = express.Router();
 const MOD = "production_entry";
 
+router.get("/route-card/:jcId", authenticate, accessControl(MOD, "view"), getRouteCard);
 router.post("/list", authenticate, accessControl(MOD, "view"), listProductionEntries);
 router.post("/get", authenticate, accessControl(MOD, "view"), getProductionEntry);
 

@@ -114,14 +114,35 @@ export function expandHoldToTransactionRows(hold, itemCode = null) {
     });
   }
 
-  if (hold.is_deleted) {
+  // activity[] — edit / delete only (sticker print lives in Sticker Download Log).
+  const activity = Array.isArray(d.activity) ? d.activity : [];
+  let hasDelete = false;
+  for (const act of activity) {
+    const action = String(act?.action_type || "UPDATE").toUpperCase();
+    if (action === "PRINT") continue;
+    if (action === "DELETE") hasDelete = true;
+    const info = act?.info && typeof act.info === "object" && !Array.isArray(act.info) ? act.info : {};
+    rows.push({
+      ...base,
+      id: `qch-${hold.hold_id}-act-${act.activity_id || t(act.created_at)}`,
+      action_type: action,
+      user_name: act.created_by || null,
+      created_at: act.created_at || null,
+      description: info.Reason || info.Remark || null,
+      updated_by_name: act.created_by || null,
+      hold_updated_at: act.created_at || null,
+      log_data: event(act?.event || action, info),
+    });
+  }
+
+  if (hold.is_deleted && !hasDelete) {
     rows.push({
       ...base,
       id: `qch-${hold.hold_id}-delete`,
       action_type: "DELETE",
       user_name: deletedBy,
       created_at: hold.deleted_at || hold.updated_at || null,
-      description: "Hold deleted",
+      description: null,
       updated_by_name: deletedBy,
       hold_updated_at: hold.deleted_at || null,
       log_data: event("Hold deleted"),
@@ -147,7 +168,12 @@ export async function buildQcHoldTransactionLog({
     rows.push(...expandHoldToTransactionRows(hold, item?.item_code ?? hold.item_code ?? (dcode || null)));
   }
 
-  if (fromDate || toDate) rows = rows.filter((r) => inRange(r.created_at, fromDate, toDate));
+  // If any event for a hold falls in the date range, keep the full timeline
+  // (CREATE / edit / print / delete), not only the matching rows.
+  if (fromDate || toDate) {
+    const holdIdsInRange = new Set(rows.filter((r) => inRange(r.created_at, fromDate, toDate)).map((r) => String(r.entity_id)));
+    rows = rows.filter((r) => holdIdsInRange.has(String(r.entity_id)));
+  }
   const q = String(search || "").trim().toLowerCase();
   if (q) {
     rows = rows.filter((r) =>

@@ -15,6 +15,7 @@ export function emptyHoldData() {
     rejected_qty: 0,
     rejected_boxes: 0,
     submissions: [],
+    activity: [],
   };
 }
 
@@ -38,6 +39,9 @@ export function parseHoldData(raw) {
   const submissions = Array.isArray(data.submissions)
     ? data.submissions.filter((s) => s && !s.is_deleted)
     : [];
+  const activity = Array.isArray(data.activity)
+    ? data.activity.filter((a) => a && typeof a === "object")
+    : [];
 
   return {
     hold_type: String(data.hold_type || QC_HOLD_TYPE_PENDING).trim() || QC_HOLD_TYPE_PENDING,
@@ -49,6 +53,7 @@ export function parseHoldData(raw) {
     rejected_qty: Number(data.rejected_qty) || 0,
     rejected_boxes: Number(data.rejected_boxes) || 0,
     submissions,
+    activity,
     hold_scan_mode: String(data.hold_scan_mode || QC_HOLD_SCAN_PARTIAL).trim() || QC_HOLD_SCAN_PARTIAL,
   };
 }
@@ -96,8 +101,32 @@ export function serializeHoldData(data) {
       created_at: s.created_at ?? null,
       is_deleted: !!s.is_deleted,
     })),
+    activity: (d.activity || []).map((a, idx) => ({
+      activity_id: Number(a.activity_id) || idx + 1,
+      action_type: String(a.action_type || "").trim().toUpperCase() || "UPDATE",
+      event: a.event != null ? String(a.event).trim() : null,
+      created_by: a.created_by ?? null,
+      created_at: a.created_at ?? null,
+      info: a.info && typeof a.info === "object" && !Array.isArray(a.info) ? a.info : {},
+    })),
     hold_scan_mode: d.hold_scan_mode || QC_HOLD_SCAN_PARTIAL,
   });
+}
+
+/** Append one action into hold_data.activity (edit / delete / print). */
+export function appendHoldActivity(holdDataRaw, entry = {}) {
+  const d = parseHoldData(holdDataRaw);
+  const activity = [...(d.activity || [])];
+  const nextId = activity.reduce((m, a) => Math.max(m, Number(a.activity_id) || 0), 0) + 1;
+  activity.push({
+    activity_id: nextId,
+    action_type: String(entry.action_type || "UPDATE").trim().toUpperCase(),
+    event: entry.event != null ? String(entry.event).trim() : null,
+    created_by: entry.created_by ?? null,
+    created_at: entry.created_at || new Date().toISOString(),
+    info: entry.info && typeof entry.info === "object" && !Array.isArray(entry.info) ? entry.info : {},
+  });
+  return serializeHoldData({ ...d, activity });
 }
 
 /** Flatten JSON onto row for API / list (frontend unchanged). */

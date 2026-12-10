@@ -715,6 +715,8 @@ export const createOutEntry = async (req, res) => {
       approved: willApprove,
       approval_only: willApprove,
       remarks,
+      ...(data?.pjobcardno ? { pjobcardno: data.pjobcardno } : {}),
+      ...(data?.macname ? { macname: data.macname } : {}),
     }, data);
     return res.status(201).json({ success: true, data, message });
   } catch (err) {
@@ -1157,6 +1159,8 @@ export const updateOutEntryCtrl = async (req, res) => {
       approved: data?.approved === true,
       approval_only: approvalOnly,
       remarks,
+      ...(data?.pjobcardno ? { pjobcardno: data.pjobcardno } : {}),
+      ...(data?.macname ? { macname: data.macname } : {}),
     }, data);
 
     return res.json({ success: true, data, message });

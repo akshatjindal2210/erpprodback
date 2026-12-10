@@ -14,14 +14,12 @@ import { isBoxSellable, isBoxOnQcHold } from "../../box/utils/inventory/boxInven
 import { applyQcHoldToBoxes, countRevertableBoxesForHold, expandFullHoldBoxesForPacking, normalizeHoldScanMode, QC_HOLD_SCAN_FULL, QC_HOLD_SCAN_PARTIAL, releaseQcHoldFromBoxes, releaseQcHoldRevertTx, resolveHoldBoxUids, syncQcHoldBoxStock, validateBoxesForHold } from "../utils/stock/qcHoldBoxStock.js";
 import { createQcHoldCompletionBoxesTx, consumeQcHoldSourceBoxesTx, consumeQcHoldSourceQtyTx, listQcHoldCompletionBoxes, listQcHoldPrintStickers, activateQcHoldCompletionBoxesTx, softDeletePendingQcHoldCompletionBoxesTx, softDeleteQcHoldCompletionBoxesByHoldTx, ensureQcHoldSubmissionCompletionBoxesTx } from "../utils/packing/qcHoldCompletionPacking.js";
 import { parseBoxUidList } from "../utils/stock/qcHoldBalances.js";
-import { appendSubmission, approveSubmissionInData, buildHoldDataPatch, buildPendingHoldData, clearHoldBoxesFromHoldData, deriveStatusFromHoldData, findSubmissionById, hasPendingSubmission, isSubmissionApprovalRequired, listSubmissions, parseHoldData, patchSubmissionCompletedBoxes, removeBoxesFromHoldData, rollupHoldDataAfterApproval, submissionToApi } from "../utils/list/qcHoldData.js";
+import { appendHoldActivity, appendSubmission, approveSubmissionInData, buildHoldDataPatch, buildPendingHoldData, clearHoldBoxesFromHoldData, deriveStatusFromHoldData, findSubmissionById, hasPendingSubmission, isSubmissionApprovalRequired, listSubmissions, parseHoldData, patchSubmissionCompletedBoxes, removeBoxesFromHoldData, rollupHoldDataAfterApproval, submissionToApi } from "../utils/list/qcHoldData.js";
 import { QC_HOLD_MSG, qcHoldBoxBelongsToPacking } from "../../../lib/constants/qcHoldMaterial.messages.js";
 import { parsePositiveIntId } from "../../../../core/lib/utils/query/parseId.js";
 
 const CFG = getCrudModuleConfig("qc_hold_material");
-// Keep deleted-hold transaction logs hidden by default.
-// Set true later if business wants deleted logs visible again.
-const SHOW_DELETED_HOLD_LOGS = false;
+// Transaction tab includes deleted holds so Delete / audit events stay visible.
 
 function mapCompletionStickers(completionBoxes = []) {
   return (completionBoxes || []).map((row, idx) => ({
@@ -923,6 +921,17 @@ export const updateQcHoldMaterialController = async (req, res) => {
       auditAsName: true,
     });
 
+    const userName = auditUserName(req);
+    const editInfo = {};
+    if (payload.reason !== undefined) editInfo.Reason = payload.reason;
+    if (payload.remarks !== undefined) editInfo.Remark = payload.remarks;
+    payload.hold_data = appendHoldActivity(payload.hold_data ?? existing.hold_data, {
+      action_type: "UPDATE",
+      event: "Hold edited",
+      created_by: userName,
+      info: editInfo,
+    });
+
     const updated = await updateQcHoldMaterial(pk, payload);
 
     if (scanned_box_uids !== undefined) {
@@ -946,14 +955,28 @@ export const deleteQcHoldMaterialController = async (req, res) => {
     const pk = hold_id ?? id;
     if (!pk) return res.status(400).json({ success: false, message: QC_HOLD_MSG.HOLD_ID_REQUIRED });
 
-    const deleted = await softDeleteQcHoldMaterial(pk, auditUserName(req));
+    const existing = await findQcHoldMaterialById(pk);
+    if (!existing) return res.status(404).json({ success: false, message: QC_HOLD_MSG.NOT_FOUND });
+
+    const userName = auditUserName(req);
+    await updateQcHoldMaterial(pk, {
+      hold_data: appendHoldActivity(existing.hold_data, {
+        action_type: "DELETE",
+        event: "Hold deleted",
+        created_by: userName,
+      }),
+      updated_by: userName,
+      updated_at: new Date(),
+    });
+
+    const deleted = await softDeleteQcHoldMaterial(pk, userName);
     if (!deleted) return res.status(404).json({ success: false, message: QC_HOLD_MSG.NOT_FOUND });
 
     await withTransaction(async (client) => {
       await softDeletePendingQcHoldCompletionBoxesTx(client, {
         holdId: pk,
         userId: req.user?.id ?? null,
-        userName: auditUserName(req),
+        userName,
       });
     });
     await releaseQcHoldFromBoxes(pk);
@@ -996,20 +1019,13 @@ export const getQcHoldTransactionLog = async (req, res) => {
     if (holdId) {
       const hold = await findQcHoldMaterialByIdForTxLog(holdId);
       if (!hold) return res.status(404).json({ success: false, message: QC_HOLD_MSG.NOT_FOUND });
-      if (!SHOW_DELETED_HOLD_LOGS && hold.is_deleted) {
-        return res.json({ success: true, data: [], total: 0 });
-      }
       const { data } = await buildQcHoldTransactionLog({ holds: [hold], page: 1, limit });
       return res.json({ success: true, data });
     }
 
-    // Date range applies to each transaction row's action time (submit/approve/create/delete),
-    // not hold header created_at — see buildQcHoldTransactionLog inRange(created_at).
-    const holdsRaw = await findQcHoldMaterialsForTxLog({
-      search: search || null,
-      limit: 5000,
-    });
-    const holds = SHOW_DELETED_HOLD_LOGS ? holdsRaw : (holdsRaw || []).filter((h) => !h?.is_deleted);
+    // Load holds first. Date and search run after each hold is expanded into events,
+    // so an edit/delete still shows when the search matches that event.
+    const holds = await findQcHoldMaterialsForTxLog({ limit: 5000 });
     const { data, total } = await buildQcHoldTransactionLog({
       holds,
       fromDate,

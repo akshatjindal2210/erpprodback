@@ -7,6 +7,7 @@ export {
   validateSubmissionQuantities,
 } from "./submission/qcHoldSubmission.js";
 export {
+  appendHoldActivity,
   appendSubmission,
   approveSubmissionInData,
   buildHoldDataPatch,
