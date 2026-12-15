@@ -13,7 +13,7 @@
  * The module record stores `<uuid>.<ext>`; the file is at `<folder>/<uuid>.<ext>`.
  */
 import path from "path";
-import { IMS_TABLES as I, RMSTORE_TABLES as R, TASK_TABLES as TaskT, ENGINEERING_TABLES as E } from "../../config/db/dbTables.js";
+import { IMS_TABLES as I, RMSTORE_TABLES as R, TASK_TABLES as TaskT, ENGINEERING_TABLES as E, HRMS_TABLES as H } from "../../config/db/dbTables.js";
 
 const UUID_FILE_BASENAME_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(\.[a-z0-9]+)?$/i;
 
@@ -42,6 +42,10 @@ export const DOC_FILE_LINKS = {
   task_recurring_chat: { table: TaskT.RECURRING_TASK_CHAT, key: "chat_id", register: true, jsonCol: "attachments", folder: "uploads/task_recurring_tasks/chat", exts: EXT.pdfImageWord },
   cl_task_master: { table: TaskT.CL_TASKS_MASTER, key: "cl_task_id", multi: "doc_files", folder: "uploads/task_cl_tasks/attachments", exts: EXT.pdfImageWord },
   cl_task_fill: { table: TaskT.CL_TASKS, key: "instance_id", register: true, folder: "uploads/task_cl_tasks/attachments", exts: EXT.pdfImageWord },
+  /** HRMS Job Openings: job attachments (JD) · application files (resume + "File upload" answers) · job discussion files. */
+  hrms_job: { table: H.JOB, key: "docno", multi: "doc_files", folder: "uploads/hrms/job-openings/job", exts: EXT.pdfImageWord, maxMb: 5 },
+  hrms_job_application: { table: H.JOB_APPLICATION, key: "docno", multi: "doc_files", folder: "uploads/hrms/job-openings/application", exts: EXT.pdfImageWord, maxMb: 5 },
+  hrms_job_comment: { table: H.JOB_COMMENT, key: "docno", multi: "doc_files", folder: "uploads/hrms/job-openings/chat", exts: EXT.pdfImageWord, maxMb: 5 },
 };
 
 /** Module has its own file column(s) (`doc_files` / slots) — false for `register` modules. */

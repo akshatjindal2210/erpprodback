@@ -1,5 +1,5 @@
 import dbQuery, { withTransaction } from "../../../../../config/db/db.js";
-import { getHrmsOvertimeBufferMinutes } from "../../../../core/configuration/models/appConfig.model.js";
+import { getCompanyDayStart, getHrmsOvertimeBufferMinutes } from "../../../../core/configuration/models/appConfig.model.js";
 import { HRMS_TABLES as T } from "../../../../../config/db/dbTables.js";
 import { extractHrmsListParams } from "../../../lib/listParams.js";
 import { formatHrmsDate, formatHrmsDateTime, formatHrmsTime } from "../../../lib/hrmsFormat.js";
@@ -10,7 +10,6 @@ import { istTs, normalizeShift, shiftDisplay, ymd, punchFingerprint, buildAttend
 
 const ENTITY = "hrms_attendance";
 const ATT = T.ATTENDANCE;
-const LOG_DAILY_PUNCH_SQL = buildLogDailyPunchSql(T.ATTENDANCE_LOG);
 
 const ATT_RETURN = `
   id, emp_dcode, name, shift, day_type, day_value,
@@ -216,22 +215,20 @@ function addOneDayYmd(date) {
   return addDaysYmd(date, 1);
 }
 
-function isDateTimeAllowedForAttendanceDate(attendanceDate, inTime, outTime, shift = "A") {
+/** In on attendance date; Out after In, max next day NIGHT_SHIFT_FROM (24h+ work allowed). Returns error text or null. */
+function inOutDateTimeError(attendanceDate, inTime, outTime) {
   const date = ymd(attendanceDate);
-  if (!date) return false;
-  const night = normalizeShift(shift) === "B";
+  if (!date) return "Invalid attendance date";
   const start = Date.parse(`${date}T00:00:00+05:30`);
   const dayEnd = Date.parse(`${date}T23:59:59+05:30`);
-  // Shift A: Out same day only. Shift B: Out until next day before NIGHT_SHIFT_FROM.
-  const outCap = night ? Date.parse(`${addOneDayYmd(date)}T${NIGHT_SHIFT_FROM}:00+05:30`) : dayEnd;
+  const outCap = Date.parse(`${addOneDayYmd(date)}T${NIGHT_SHIFT_FROM}:00+05:30`);
+  const inMs = Date.parse(inTime);
+  const outMs = Date.parse(outTime);
 
-  const inMs = inTime ? Date.parse(inTime) : NaN;
-  const outMs = outTime ? Date.parse(outTime) : NaN;
-
-  if (inTime && (!Number.isFinite(inMs) || inMs < start || inMs > dayEnd)) return false;
-  if (outTime && (!Number.isFinite(outMs) || outMs < start || outMs > outCap)) return false;
-  if (inTime && outTime && Number.isFinite(inMs) && Number.isFinite(outMs) && outMs < inMs) return false;
-  return true;
+  if (!Number.isFinite(inMs) || inMs < start || inMs > dayEnd) return "In must be on the attendance date";
+  if (!Number.isFinite(outMs) || outMs < inMs) return "Out must be after In";
+  if (outMs > outCap) return `Out max next day ${NIGHT_SHIFT_FROM}`;
+  return null;
 }
 
 function withOtFields(row, byDcode, overtimeBufferMinutes) {
@@ -372,6 +369,7 @@ export async function previewAttendance(req, res) {
       return res.status(400).json({ success: false, message: "Future date is not allowed." });
     }
 
+    const dayStart = await getCompanyDayStart();
     const previewType = normalizeEntryType(req.body?.entry_type ?? req.body?.type ?? "automatic") === "manual" ? "manual" : "automatic";
 
     const savedRows = await dbQuery(
@@ -428,7 +426,7 @@ export async function previewAttendance(req, res) {
       SELECT
         employee_code, name, "in", "out", shift,
         'device' AS source
-      FROM (${LOG_DAILY_PUNCH_SQL}) p
+      FROM (${buildLogDailyPunchSql(T.ATTENDANCE_LOG, dayStart)}) p
       `,
       [date]
     );
@@ -455,7 +453,7 @@ export async function previewAttendance(req, res) {
         const saved = savedMap.get(empDcode);
         const alreadyExists = Boolean(saved?.id);
         const times = empTimeMap.get(key) || {};
-        const resolved = applyNightDefaultOut(punch, date);
+        const resolved = applyNightDefaultOut(punch, date, dayStart);
         return formatRow(
           {
             id: saved?.id || null,
@@ -551,17 +549,18 @@ export async function submitAttendance(req, res) {
     if (!list.length) return res.status(400).json({ success: false, message: "Rows required." });
 
     const userName = auditUserName(req);
+    const dayStart = await getCompanyDayStart();
     const employees = await fetchEmpMaster();
     const { byDcode, codeToDcode } = buildMasterMaps(employees);
     const dcodeToCode = new Map([...codeToDcode.entries()].map(([code, dcode]) => [dcode, code]));
     let baselineMap = new Map();
 
     if (entryType === "automatic") {
-      const punches = await dbQuery(`SELECT employee_code, "in", "out", shift FROM (${LOG_DAILY_PUNCH_SQL}) p`, [date]);
+      const punches = await dbQuery(`SELECT employee_code, "in", "out", shift FROM (${buildLogDailyPunchSql(T.ATTENDANCE_LOG, dayStart)}) p`, [date]);
       baselineMap = new Map(
         punches.map((row) => {
           const code = String(row.employee_code || "").trim();
-          const resolved = applyNightDefaultOut(row, date);
+          const resolved = applyNightDefaultOut(row, date, dayStart);
           return [
             code,
             punchFingerprint({
@@ -608,9 +607,8 @@ export async function submitAttendance(req, res) {
       if (!inTime || !outTime) {
         return res.status(400).json({ success: false, message: `In and Out both required for ${empCode || empDcode}.` });
       }
-      if (!isDateTimeAllowedForAttendanceDate(date, inTime, outTime, raw.shift)) {
-        return res.status(400).json({ success: false, message: `Invalid in/out datetime for ${empCode || empDcode}.` });
-      }
+      const timeErr = inOutDateTimeError(date, inTime, outTime);
+      if (timeErr) return res.status(400).json({ success: false, message: `${timeErr} for ${empCode || empDcode}.` });
       const clientChanged = raw.edited === true || raw.edited === 1 || raw.edited === "true" || raw.edited === "1";
 
       const logFp = baselineMap.get(empCode);
@@ -748,9 +746,8 @@ export async function updateAttendance(req, res) {
     if (!inTime || !outTime) {
       return res.status(400).json({ success: false, message: "In and Out both are required." });
     }
-    if (!isDateTimeAllowedForAttendanceDate(date, inTime, outTime, shift)) {
-      return res.status(400).json({ success: false, message: "Invalid in/out datetime for selected date." });
-    }
+    const timeErr = inOutDateTimeError(date, inTime, outTime);
+    if (timeErr) return res.status(400).json({ success: false, message: `${timeErr}.` });
     const changed =
       punchFingerprint(previous) !== punchFingerprint({ in: inTime, out: outTime, shift }) ||
       normalizeShift(previous.shift) !== shift ||

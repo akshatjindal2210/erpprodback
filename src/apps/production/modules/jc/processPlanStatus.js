@@ -41,8 +41,18 @@ export function rollupJcStatusFromPlanStatuses(statuses = []) {
   return { status: statusLabelFromCode(status_code), status_code };
 }
 
-export function machineStatusKey(processId, machineId) {
-  return `${Number(processId)}:${Number(machineId) || 0}`;
+/** "proccode:maccode", or "stage|proccode:maccode" when the stage is known (a process may repeat in another stage). */
+export function machineStatusKey(processId, machineId, stageNo = null) {
+  const base = `${Number(processId)}:${Number(machineId) || 0}`;
+  return Number(stageNo) > 0 ? `${Number(stageNo)}|${base}` : base;
+}
+
+/** Status picked for a plan row: its stage key first, else the stage-less key (picks without stage_no). */
+export function statusForPlanRow(statusMap, row) {
+  const staged = machineStatusKey(row.proccode, row.maccode, row.stage_no);
+  if (statusMap.has(staged)) return statusMap.get(staged);
+  const plain = machineStatusKey(row.proccode, row.maccode);
+  return statusMap.has(plain) ? statusMap.get(plain) : undefined;
 }
 
 function normalizeRmItems(raw) {
@@ -119,7 +129,7 @@ export function machineStatusRows(raw) {
     const machines = stage.machines || [];
     if (!machines.length) {
       out.push({
-        key: machineStatusKey(stage.process_id, 0),
+        key: machineStatusKey(stage.process_id, 0, stage.stage_no),
         stage_no: stage.stage_no,
         process_id: stage.process_id,
         process_name: stage.process_name,
@@ -131,7 +141,7 @@ export function machineStatusRows(raw) {
     }
     for (const m of machines) {
       out.push({
-        key: machineStatusKey(stage.process_id, m.machine_id),
+        key: machineStatusKey(stage.process_id, m.machine_id, stage.stage_no),
         stage_no: stage.stage_no,
         process_id: stage.process_id,
         process_name: stage.process_name,
@@ -206,13 +216,14 @@ export function buildProcessPlanFromPlanRows(rows = []) {
   return [...byKey.values()].sort((a, b) => (Number(a.stage_no) || 0) - (Number(b.stage_no) || 0));
 }
 
-/** Client picks → Map("proccode:maccode" → status). */
+/** Client picks → Map("stage|proccode:maccode" → status); key without stage when the pick has no stage_no. */
 export function statusMapFromPicks(picks = []) {
   const map = new Map();
   for (const pick of Array.isArray(picks) ? picks : []) {
     if (!pick || typeof pick !== "object") continue;
     const processId = Number(pick.process_id ?? pick.processId);
     if (!Number.isFinite(processId) || processId <= 0) continue;
+    const stageNo = Number(pick.stage_no ?? pick.stageNo) || null;
 
     const machineIds = (Array.isArray(pick.machine_ids) ? pick.machine_ids : [])
       .map(Number)
@@ -222,7 +233,7 @@ export function statusMapFromPicks(picks = []) {
       for (const [mid, st] of Object.entries(pick.machine_status)) {
         const machineId = Number(mid);
         if (!Number.isFinite(machineId) || machineId <= 0 || st == null || st === "") continue;
-        map.set(machineStatusKey(processId, machineId), normalizeStatus(st));
+        map.set(machineStatusKey(processId, machineId, stageNo), normalizeStatus(st));
       }
     }
 
@@ -230,18 +241,18 @@ export function statusMapFromPicks(picks = []) {
       for (const m of pick.machines) {
         const machineId = Number(m?.machine_id ?? m?.machineId);
         if (!Number.isFinite(machineId) || machineId <= 0 || m?.status == null || m?.status === "") continue;
-        map.set(machineStatusKey(processId, machineId), normalizeStatus(m.status));
+        map.set(machineStatusKey(processId, machineId, stageNo), normalizeStatus(m.status));
       }
     }
 
     if (pick.status != null && pick.status !== "" && machineIds.length) {
       const st = normalizeStatus(pick.status);
       for (const machineId of machineIds) {
-        const key = machineStatusKey(processId, machineId);
+        const key = machineStatusKey(processId, machineId, stageNo);
         if (!map.has(key)) map.set(key, st);
       }
     } else if (pick.status != null && pick.status !== "" && !machineIds.length) {
-      map.set(machineStatusKey(processId, 0), normalizeStatus(pick.status));
+      map.set(machineStatusKey(processId, 0, stageNo), normalizeStatus(pick.status));
     }
   }
   return map;

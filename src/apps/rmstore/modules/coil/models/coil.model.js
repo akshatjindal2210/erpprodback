@@ -925,7 +925,17 @@ async function fetchCoilsWithMrnDetails(coilNoUids = []) {
 }
 
 export const findCoils = async (options = {}) => {
-  const { filters = {}, search, page = 1, limit = 100, sortBy = "coil_uid", order = "DESC", permission = {} } = options;
+  const {
+    filters = {},
+    search,
+    page = 1,
+    limit = 100,
+    sortBy = "coil_uid",
+    order = "DESC",
+    permission = {},
+    /** Skip COUNT(*) — use for pickers that only need the page of rows. */
+    skipCount = false,
+  } = options;
   const values = [];
   let i = 1;
   const conditions = ["TRUE"];
@@ -1143,14 +1153,17 @@ export const findCoils = async (options = {}) => {
   }
 
   const where = `WHERE ${conditions.join(" AND ")}`;
-  const countRes = await dbQuery(
-    `SELECT COUNT(*) AS count FROM ${TABLE} c ${COIL_MRN_JOIN} ${COIL_QC_JOIN} ${COIL_REJECTION_JOIN} ${COIL_JOB_CARD_JOIN} ${COIL_REASSIGN_JOIN} ${where}`,
-    values
-  );
-  const total = Number(countRes[0]?.count || 0);
   const safePage = Math.max(1, Number(page) || 1);
   const safeLimit = Math.min(5000, Math.max(1, Number(limit) || 100));
   const offset = (safePage - 1) * safeLimit;
+  let total = 0;
+  if (!skipCount) {
+    const countRes = await dbQuery(
+      `SELECT COUNT(*) AS count FROM ${TABLE} c ${COIL_MRN_JOIN} ${COIL_QC_JOIN} ${COIL_REJECTION_JOIN} ${COIL_JOB_CARD_JOIN} ${COIL_REASSIGN_JOIN} ${where}`,
+      values
+    );
+    total = Number(countRes[0]?.count || 0);
+  }
   const sortExpr = {
     coil_uid: "c.coil_uid",
     coil_no_uid: "c.coil_no_uid",

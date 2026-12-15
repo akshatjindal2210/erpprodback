@@ -15,7 +15,7 @@ const ENT = T.ENTRY;
 const SEL = `
   e.docno, e.docdt, e.dept, e.pjobcardno, e.itemdcode,
   e.shift, e.starttime, e.endtime,
-  e.rproc, e.nproc, e.opid, e.opname, e.qcid, e.qcname,
+  e.rproc, e.nproc, e.rstage, e.opid, e.opname, e.qcid, e.qcname,
   e.machine, e.cavity, e.cycle,
   e.tqty, e.pqty, e.lqty, e.rqty, e.oqty, e.i4qty,
   e.outbin, e.inbin, e.coildocnos, e.remark,
@@ -225,6 +225,7 @@ function normalizeRow(raw = {}) {
     endtime: stamp(raw.endtime ?? raw.shift_end ?? raw.end_time, endDay),
     rproc: n(raw.rproc ?? raw.run_proc),
     nproc: n(raw.nproc ?? raw.next_proc),
+    rstage: n(raw.rstage ?? raw.run_stage),
     opid: str(raw.opid ?? raw.operator_id ?? raw.emp_code),
     opname: str(raw.opname ?? raw.operator ?? raw.manpower),
     qcid: str(raw.qcid ?? raw.qc_person_id),
@@ -304,6 +305,7 @@ function writeParams(row, user) {
     row.coildocnos,
     row.remark,
     user || "system",
+    row.rstage,
   ];
 }
 
@@ -318,6 +320,7 @@ function withAliases(row) {
     bin: row.outbin || row.inbin || null,
     run_proc: row.rproc,
     next_proc: row.nproc,
+    run_stage: row.rstage,
     operator_id: row.opid,
     operator: row.opname,
     qc_person_id: row.qcid,
@@ -441,13 +444,13 @@ export async function createEntry(raw = {}, user = "system", { client = null } =
        rproc, nproc, opid, opname, qcid, qcname,
        machine, cavity, cycle,
        tqty, pqty, lqty, rqty, oqty, i4qty, outbin, inbin, coildocnos, remark,
-       userc, datec, usera, datea
+       userc, rstage, datec, usera, datea
      ) VALUES (
        $1::date,$2::smallint,$3,$4::int,$5::smallint,$6::timestamp,$7::timestamp,
        $8::int,$9::int,$10,$11,$12,$13,
        $14::int,$15,$16::int,
        $17,$18,$19,$20,$21,$22,$23,$24,$25,$26,
-       $27,NOW(),$28,${autoApprove ? "NOW()" : "NULL"}
+       $27,$28::int,NOW(),$29,${autoApprove ? "NOW()" : "NULL"}
      ) RETURNING docno`,
     [...writeParams(row, user), autoApprove ? user || "system" : null]
   );
@@ -508,7 +511,8 @@ export async function updateEntry(docno, raw = {}, user = null, { client = null 
        opid=$11, opname=$12, qcid=$13, qcname=$14,
        machine=$15::int, cavity=$16, cycle=$17::int,
        tqty=$18, pqty=$19, lqty=$20, rqty=$21, oqty=$22, i4qty=$23,
-       outbin=$24, inbin=$25, coildocnos=$26, remark=$27, usere=$28, datee=NOW()
+       outbin=$24, inbin=$25, coildocnos=$26, remark=$27, usere=$28,
+       rstage=$29::int, datee=NOW()
      WHERE docno=$1
      RETURNING docno`,
     params

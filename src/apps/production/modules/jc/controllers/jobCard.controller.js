@@ -19,11 +19,22 @@ import { attachTooling, toolingOf } from "../../shortage/models/primeTooling.mod
 import { formatPJobCardNo, statusCodeFromLabel } from "../jobCard.config.js";
 import { ERP_ACC_CODE, JC_SERIES_CODE, nextJobcardno, resolveFyidForJobCard, syncJobCardErpAdd, syncJobCardErpDelete, syncJobCardErpUpdate } from "../jobCardErp.js";
 import { statusMapFromPicks, stripPlanStatuses } from "../processPlanStatus.js";
-import { assertApproveRequiresProcessPlan, assertMaintainJobcardToolingIfRequired, assertSuperAdminStatusOverrides, assertUsable, buildProcessPlan, buildUpdateResponseMessage, enrichJobCardDrawerRow, httpError, idList, isSuperAdminUser, loadRegisterList, loadRegisterPickerList, parseApprovedFilter, parseIdList, parseJobcardnoOverride, prepareJobCardUpdate, toCardRows, toDocno } from "./jobCard.controller.helpers.js";
+import { assertApproveRequiresProcessPlan, assertMaintainJobcardToolingIfRequired, assertNoErpRunningJobCard, assertSuperAdminStatusOverrides, assertUsable, buildProcessPlan, buildUpdateResponseMessage, enrichJobCardDrawerRow, httpError, idList, isSuperAdminUser, loadRegisterList, loadRegisterPickerList, parseApprovedFilter, parseIdList, parseJobcardnoOverride, prepareJobCardUpdate, toCardRows, toDocno } from "./jobCard.controller.helpers.js";
 
 const ENTITY = "production_job_card";
 const MAX_IDS = 1000;
 const ERP_SAVE_FAIL = "ERP sync failed. Job card was not saved.";
+
+/** Save error → { status, message }. Duplicate (23505) becomes a plain message instead of the DB text. */
+function jobCardSaveError(err, fallback) {
+  if (err?.code === "23505") {
+    const key = String(err.constraint || err.message || "");
+    if (key.includes("prod_plan_stage_uq") || key.includes("prod_plan_uq")) return { status: 409, message: "Already on this machine for the same process in this stage. Remove the duplicate and try again." };
+    if (key.includes("prod_jc_pjobcardno")) return { status: 409, message: "This job card number already exists. Use a different number." };
+    return { status: 409, message: "This record already exists." };
+  }
+  return { status: err?.statusCode || 500, message: err?.message || fallback };
+}
 
 export const getJobCardRegister = async (req, res) => {
   try {
@@ -121,6 +132,9 @@ export const createJobCard = async (req, res) => {
         code: "JC_ALREADY_STARTED",
       });
     }
+
+    // ERP already has a Running job card for this item → only admin / super admin may create another.
+    await assertNoErpRunningJobCard(req, existing);
 
     if (processPlan.length > 0) {
       await assertMaintainJobcardToolingIfRequired(existing);
@@ -235,11 +249,8 @@ export const createJobCard = async (req, res) => {
       : "Job card saved.";
     return res.json({ success: true, message, data, erpSynced });
   } catch (err) {
-    const msg =
-      err?.code === "23505" && String(err?.constraint || err?.message || "").includes("prod_plan_uq")
-        ? "Already on this machine for the same process. Remove the duplicate and try again."
-        : err.message || "Failed to create job card.";
-    return res.status(err.statusCode || (err?.code === "23505" ? 409 : 500)).json({ success: false, message: msg });
+    const { status, message } = jobCardSaveError(err, "Failed to create job card.");
+    return res.status(status).json({ success: false, message });
   }
 };
 
@@ -264,6 +275,13 @@ export const updateJobCardById = async (req, res) => {
 
     const hadPlan = (existingPlan || []).length > 0 || (await jobCardHasPlan(existing.pjobcardno));
     let erpSynced = false;
+
+    // First save with a plan gives this card its job card number (Pending Shortage → New Job Card → Save):
+    // ERP already has a Running job card for this item → only admin / super admin may continue.
+    const planOnSave = nextPlan !== undefined ? nextPlan : existingPlan || [];
+    if (Array.isArray(planOnSave) && planOnSave.length > 0 && existing.jobcardno == null) {
+      await assertNoErpRunningJobCard(req, existing);
+    }
 
     const updated = await withTransaction(async (client) => {
       let draft = Object.keys(fields).length ? { ...existing, ...fields } : existing;
@@ -333,11 +351,8 @@ export const updateJobCardById = async (req, res) => {
     const message = buildUpdateResponseMessage({ softOpsChange, hasBusinessChanges, fields, processDiffs });
     return res.json({ success: true, message, data, erpSynced });
   } catch (err) {
-    const msg =
-      err?.code === "23505" && String(err?.constraint || err?.message || "").includes("prod_plan_uq")
-        ? "Already on this machine for the same process. Remove the duplicate and try again."
-        : err.message || "Failed to update job card.";
-    return res.status(err.statusCode || (err?.code === "23505" ? 409 : 500)).json({ success: false, message: msg });
+    const { status, message } = jobCardSaveError(err, "Failed to update job card.");
+    return res.status(status).json({ success: false, message });
   }
 };
 

@@ -865,7 +865,7 @@ export const getShortageMasterList = async (req, res) => {
       list.map((r) => {
         const ym = String(r.year_month || "").trim();
         const code = String(r.itemdcode).trim();
-        const total = Number(r.total_shortage_qty) || 0;
+        const total = (Number(r.qty_ppc) || 0) + (Number(r.qty_additional) || 0); // PPC + Additional only
         const produced = Number(producedMap.get(`${code}|${ym}`) || 0);
         return {
           id: `master-${r.itemdcode}-${ym}`,
@@ -875,12 +875,13 @@ export const getShortageMasterList = async (req, res) => {
           year_month: ym,
           entry_count: Number(r.entry_count) || 0,
           total_shortage_qty: total,
+          full_shortage_qty: Number(r.total_shortage_qty) || 0, // incl. Deviation — used for Weight
           type_qty: SHORTAGE_TYPES.map((typeName, i) => ({
             type: typeName,
             qty: Number(r[MASTER_TYPE_QTY_KEYS[i]]) || 0,
           })).filter((x) => x.qty > 0),
           produced_qty: produced,
-          remaining_balance: total - produced,
+          remaining_balance: (Number(r.total_shortage_qty) || 0) - produced,
           created_at: r.created_at || null,
           created_by: r.created_by || null,
           created_by_name: r.created_by || null,

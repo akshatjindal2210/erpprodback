@@ -198,14 +198,15 @@ export async function getApprovedShortageQty(itemdcode, yearMonth = currentYearM
   const code = parseInt(String(itemdcode), 10);
   const ym = String(yearMonth || "").slice(0, 7);
   if (!Number.isFinite(code) || !/^\d{4}-\d{2}$/.test(ym)) {
-    return { total: 0, hasRows: false, deviation: 0 };
+    return { total: 0, hasRows: false, deviation: 0, ppcAdditional: 0 };
   }
 
   const [row] = await dbQuery(
     `SELECT
        COUNT(*)::int AS row_count,
        COALESCE(SUM(COALESCE(qty, 0)), 0)::float AS shortage_qty,
-       COALESCE(SUM(CASE WHEN type = 'Deviation' THEN COALESCE(qty, 0) ELSE 0 END), 0)::float AS deviation_qty
+       COALESCE(SUM(CASE WHEN type = 'Deviation' THEN COALESCE(qty, 0) ELSE 0 END), 0)::float AS deviation_qty,
+       COALESCE(SUM(CASE WHEN type IN ('PPC', 'Additional') THEN COALESCE(qty, 0) ELSE 0 END), 0)::float AS ppc_additional_qty
      FROM ${T.SHORTAGE}
      WHERE is_deleted = false
        AND ${shortageApprovedQtySql()}
@@ -218,6 +219,7 @@ export async function getApprovedShortageQty(itemdcode, yearMonth = currentYearM
   return {
     total: Number(row?.shortage_qty) || 0,
     deviation: Number(row?.deviation_qty) || 0,
+    ppcAdditional: Number(row?.ppc_additional_qty) || 0,
     hasRows: rowCount > 0,
   };
 }
@@ -373,7 +375,8 @@ export async function evaluateMonthlyPackingLimit({itemdcode, item_code = null, 
     schedule_qty: scheduleQty,
     dispatch_qty: dispatchQty,
     schedule_balance_qty: scheduleBalanceQty,
-    shortage_balance_qty: baseQty - (withReorder ? shortagePackedQty : monthUsedQty),
+    shortage_qty: shortage.ppcAdditional, // PPC + Additional only (display)
+    shortage_balance_qty: Math.max(0, shortage.ppcAdditional - (withReorder ? shortagePackedQty : monthUsedQty)),
     reorder_qty: reorderQty,
     fg_stock_qty: fgStockQty,
     in_hand_qty: fgStockQty,

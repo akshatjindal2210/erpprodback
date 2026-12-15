@@ -2,7 +2,7 @@
 import dbQuery from "../../../../config/db/db.js";
 import { PRODUCTION_TABLES as T } from "../../../../config/db/dbTables.js";
 import { syncToErp } from "../../../core/lib/services/erpSync.js";
-import { fetchFromIMS, parseIndianFinancialYearBounds } from "../../../ims/lib/services/ims.service.js";
+import { fetchFromIMS, fetchImsDataRaw, parseIndianFinancialYearBounds } from "../../../ims/lib/services/ims.service.js";
 import { formatPJobCardNo } from "./jobCard.config.js";
 import { parseProcessPlan } from "./processPlanStatus.js";
 
@@ -68,6 +68,20 @@ export const mjcnewFilter = {
     };
   },
 };
+
+/**
+ * ERP job cards already open for this item (mjcnew, type "duplicate") — ERP internal API (config.erpInternalApi.url).
+ * Read-only, so it runs on dev and live. ERP not reachable → 502 (the caller must not guess "none open").
+ */
+export async function findErpRunningJobCards(itemdcode) {
+  const dcode = Number(itemdcode);
+  if (!(dcode > 0)) return [];
+  const res = await fetchImsDataRaw(ERP_REQUESTED_DATA, { type: "duplicate", itemdcode: dcode });
+  if (!res?.success) {
+    throw Object.assign(new Error("Could not check running job cards in ERP. Please try again."), { statusCode: 502 });
+  }
+  return Array.isArray(res.records) ? res.records : [];
+}
 
 async function erpSync(filter) {
   if (!filter) return false;

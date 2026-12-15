@@ -5,7 +5,7 @@ import { TRIGGER_EVENTS, RECIPIENT_TYPES, SEND_VIA_OPTIONS, findNotificationTemp
 import { normalizeConditions, normalizeConditionLogic } from "./notificationConditions.js";
 import { findNotificationLogs } from "./notificationTemplateLog.model.js";
 import { findModule } from "../../identity/modules/models/module.model.js";
-import { ROLE_KEYS, invalidateTemplateCache, resolveRecipients, resolveAudience, normalizeRecipientRefs } from "./moduleNotify.service.js";
+import { ROLE_KEYS, RECORD_USER_EXTRAS, invalidateTemplateCache, resolveRecipients, resolveAudience, normalizeRecipientRefs } from "./moduleNotify.service.js";
 import { recordVariableHintsByModules, distinctValuesForModuleField } from "./moduleRecordFieldsFromDb.js";
 import { extractListParams } from "../../lib/utils/query/queryHelper.js";
 import { auditUserName } from "../../lib/utils/auth/approval.js";
@@ -251,6 +251,16 @@ export const getNotificationTemplateLogs = async (req, res) => {
   }
 };
 
+/** Per module: fields offered for Send To → Record User (nested extras + table columns). */
+function recordUserFieldsByModule(modules, varsByModule) {
+  const out = {};
+  for (const m of modules) {
+    const keys = [...(RECORD_USER_EXTRAS[m.name]?.fields || []), ...(varsByModule[m.name] || []).map((v) => v.key)];
+    if (keys.length) out[m.name] = [...new Set(keys)];
+  }
+  return out;
+}
+
 /** Dropdown data for the template form, including record field hints from database columns. */
 export const getNotificationTemplateOptions = async (req, res) => {
   try {
@@ -278,6 +288,8 @@ export const getNotificationTemplateOptions = async (req, res) => {
         trigger_events: TRIGGER_EVENTS,
         recipient_types: RECIPIENT_TYPES,
         record_variables_by_module,
+        record_user_fields_by_module: recordUserFieldsByModule(modules, record_variables_by_module),
+        record_user_var_modules: Object.keys(RECORD_USER_EXTRAS),
       },
     });
   } catch (err) {

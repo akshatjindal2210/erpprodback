@@ -8,7 +8,8 @@
  *
  * CUTOFFS (IST)
  *   Night start = 17:00   (NIGHT_SHIFT_FROM)
- *   Night end   = 08:00   (NIGHT_SHIFT_END) — forced Out when missing; early same-day ignore
+ *   Day start   = Settings → Application Configuration → Day start (day_start)
+ *                 forced night Out when missing; same-day punch before it = previous night
  *   Lunch       = punch ≥ 4 hours → deduct 30 min
  *   OT buffer   = Settings → HRMS → hrms_overtime_buffer_minutes
  *                 (default 30, range 10–120) — Full day only
@@ -17,12 +18,12 @@
  *   First punch ≥ 17:00 → Shift B (Night)
  *     In  = that punch
  *     Out = next-day first punch before next night start (NIGHT_SHIFT_FROM)
- *           else force Out = next day NIGHT_SHIFT_END (HR can Edit)
+ *           else force Out = next day Day start (HR can Edit)
  *     That Out punch is NOT reused as next day's In
  *   First punch < 17:00 → Shift A (Day)
  *     In / Out = same calendar day (first / last punch)
- *     Out must stay on attendance_date (next-day Out not allowed → blocks false ~24h OT)
- *   Same-day punch before 08:00 → ignore (belongs to previous night)
+ *     Manual / edit: Out may go to next day (24h+ work) — max next day NIGHT_SHIFT_FROM
+ *   Same-day punch before Day start → ignore (belongs to previous night)
  *
  * HOURS
  *   total_minutes  = In → Out
@@ -79,7 +80,7 @@
  *
  * KEY FUNCTIONS
  *   buildLogDailyPunchSql      punch → In / Out / Shift
- *   applyNightDefaultOut       missing night Out → 08:00
+ *   applyNightDefaultOut       missing night Out → next day Day start
  *   buildDefaultInOutTimestamps
  *   computeAttendanceDerived   total + lunch + worked + default + normal + OT
  *   computeOtMinutes           OT only (buffer / half-day)
@@ -89,9 +90,10 @@
 
 export const HRMS_ATTENDANCE_TZ = "Asia/Kolkata";
 export const NIGHT_SHIFT_FROM = "17:00";
-export const NIGHT_SHIFT_END = "08:00";
 export const LUNCH_MINUTES = 30;
 export const LUNCH_THRESHOLD_MINUTES = 4 * 60;
+/** Day shift: last punch within this many minutes of first = double tap, not Out. */
+export const MIN_OUT_GAP_MINUTES = 5;
 export const ATT_COL_IN = '"in"';
 export const ATT_COL_OUT = '"out"';
 
@@ -269,8 +271,9 @@ function dateTimeKey(value) {
   return hm ? `T${hm}` : "";
 }
 
-/** Device log → In/Out/Shift ($1 = attendance_date) */
-export function buildLogDailyPunchSql(logTable) {
+/** Device log → In/Out/Shift ($1 = attendance_date, dayStart = company HH:mm) */
+export function buildLogDailyPunchSql(logTable, dayStart) {
+  if (!/^\d{2}:\d{2}$/.test(String(dayStart))) throw new Error("Invalid day start.");
   const tzTime = `(event_timestamp AT TIME ZONE '${HRMS_ATTENDANCE_TZ}')::time`;
   return `
   WITH next_day_out AS (
@@ -286,20 +289,20 @@ export function buildLogDailyPunchSql(logTable) {
     FROM ${logTable}
     WHERE ${LOG_VALID}
       AND ${LOG_DATE_SQL} = $1::date
-      AND ${tzTime} >= TIME '${NIGHT_SHIFT_END}'
+      AND ${tzTime} >= TIME '${dayStart}'
       /* if yesterday was night, drop today's first punch before FROM (that punch is yesterday's Out) */
       AND (employee_code, event_timestamp) NOT IN (
         SELECT employee_code, MIN(event_timestamp)
         FROM ${logTable}
         WHERE ${LOG_VALID}
           AND ${LOG_DATE_SQL} = $1::date
-          AND ${tzTime} >= TIME '${NIGHT_SHIFT_END}'
+          AND ${tzTime} >= TIME '${dayStart}'
           AND ${tzTime} < TIME '${NIGHT_SHIFT_FROM}'
           AND employee_code IN (
             SELECT employee_code FROM ${logTable}
             WHERE ${LOG_VALID}
               AND ${LOG_DATE_SQL} = ($1::date - 1)
-              AND ${tzTime} >= TIME '${NIGHT_SHIFT_END}'
+              AND ${tzTime} >= TIME '${dayStart}'
             GROUP BY employee_code
             HAVING MIN(${tzTime}) >= TIME '${NIGHT_SHIFT_FROM}'
           )
@@ -320,7 +323,8 @@ export function buildLogDailyPunchSql(logTable) {
     ${istTs("a.first_punch")} AS "in",
     ${istTs(`CASE
       WHEN a.first_time >= TIME '${NIGHT_SHIFT_FROM}' THEN n.first_out
-      WHEN a.punch_n > 1 THEN a.last_punch
+      WHEN a.punch_n > 1
+        AND a.last_punch - a.first_punch >= INTERVAL '${MIN_OUT_GAP_MINUTES} minutes' THEN a.last_punch
       ELSE NULL
     END`)} AS "out",
     CASE WHEN a.first_time >= TIME '${NIGHT_SHIFT_FROM}' THEN 'B' ELSE 'A' END AS shift
@@ -329,12 +333,12 @@ export function buildLogDailyPunchSql(logTable) {
 `;
 }
 
-/** Night B, no Out in next-day window → next day 08:00 */
-export function applyNightDefaultOut(punch, attendanceDate) {
+/** Night B, no Out in next-day window → next day Day start */
+export function applyNightDefaultOut(punch, attendanceDate, dayStart) {
   if (normalizeShift(punch?.shift) !== "B" || !rowInTime(punch) || rowOutTime(punch)) return punch;
   const date = ymd(attendanceDate);
   if (!date) return punch;
-  return { ...punch, out: `${addDaysYmd(date, 1)}T${NIGHT_SHIFT_END}:00+05:30`, out_defaulted: true };
+  return { ...punch, out: `${addDaysYmd(date, 1)}T${dayStart}:00+05:30`, out_defaulted: true };
 }
 
 export function resolveInOutTimestamps(attendanceDate, inRaw, outRaw) {

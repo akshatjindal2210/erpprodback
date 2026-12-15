@@ -11,13 +11,15 @@ import { parsePositiveIntId } from "../../../../core/lib/utils/query/parseId.js"
 
 const CFG = getCrudModuleConfig("audit");
 
-const log = (req, action, entity_id, details, record = null) =>
+// responseData goes to notifications only (not stored in the activity log) — e.g. assigned users + locations.
+const log = (req, action, entity_id, details, record = null, responseData = null) =>
   logActivity(req, {
     action,
     entity: "audit",
     entity_id,
     details,
     record,
+    responseData,
   }).catch(() => {});
 
 function findActiveAuditLocation(audit, locationId) {
@@ -192,7 +194,7 @@ export const createAudit = async (req, res) => {
     });
 
     const data = await findAudit({ audit_id: row.audit_id });
-    await log(req, "create", row.audit_id, { start_date, end_date, assignments: hasAssignments ? assignments.length : 1 }, row);
+    await log(req, "create", row.audit_id, { start_date, end_date, assignments: hasAssignments ? assignments.length : 1 }, row, data);
 
     return res.status(201).json({ success: true, data, message: "Audit created successfully" });
   } catch (err) {
@@ -268,9 +270,9 @@ export const updateAuditController = async (req, res) => {
     }
 
     const updated = await updateAudit(fields, { audit_id: id });
-    await log(req, fields.approved === true ? "approve" : "update", id, { updated_fields: fields });
-
+    // Fresh audit (with assigned users + locations) also goes to notifications — Record User on Edit / Approve.
     const data = await findAudit({ audit_id: id });
+    await log(req, fields.approved === true ? "approve" : "update", id, { updated_fields: fields }, null, data);
     return res.json({ success: true, data, message: "Audit updated successfully" });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
@@ -646,6 +648,7 @@ export const completeAuditLocationController = async (req, res) => {
       completeAuditLocation(audit_id, location_id, {
         client,
         result_rejected: Boolean(req.body?.result_rejected ?? req.body?.rejected),
+        complete_remarks: req.body?.complete_remarks,
       })
     );
 
@@ -657,7 +660,8 @@ export const completeAuditLocationController = async (req, res) => {
 
     return res.json({ success: true, message, data: result });
   } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
+    // 400 = remark required (difference / reject); anything else is a server error
+    return res.status(err.status || 500).json({ success: false, message: err.message });
   }
 };
 

@@ -832,6 +832,9 @@ async function consumeCoils(row, user, req) {
 
   const reassignPartial = partialConsumed.filter((c) => c.reassign === true);
   const leftoverPartial = partialConsumed.filter((c) => !c.reassign);
+  const reassignTarget = parseReassignJc(row.reassign_jc);
+  const reassignTargetJc = trimOrNull(reassignJcNo(reassignTarget) || null);
+  const reassignTargetMac = trimOrNull(reassignTarget?.macname);
 
   if (reassignPartial.length) {
     logCoilTransactionSafe({
@@ -857,9 +860,17 @@ async function consumeCoils(row, user, req) {
           return {
             coil_no_uid: c.coil_no_uid,
             source_pjobcardno: prev.pjobcardno ?? null,
-            target_pjobcardno: cur.pjobcardno ?? c.pjobcardno ?? null,
+            target_pjobcardno:
+              reassignTargetJc ||
+              trimOrNull(cur.reassign_target_pjobcardno) ||
+              trimOrNull(c.pjobcardno) ||
+              null,
             source_macname: prev.macname ?? null,
-            target_macname: cur.macname ?? c.macname ?? null,
+            target_macname:
+              reassignTargetMac ||
+              trimOrNull(cur.reassign_target_macname) ||
+              trimOrNull(cur.macname) ||
+              null,
             consumed_qty: c.consumed_qty,
             balance_qty: c.remaining_qty,
             out_uid: prev.out_uid ?? c.out_uid ?? null,
@@ -2356,7 +2367,7 @@ function rmWireSequenceInProduction(prodRow, rmCodeKey, dcodeToCode, rmDcode = n
 }
 
 /** Reassign job card picker — one request (no per-FG production-mapping loop on client). */
-// Production mapping + open job cards se aati hai — same wire ke FG par chal rahe doosre job cards, purana JC hata ke
+// Uses production mapping and open job cards: other running job cards for the same wire FG, excluding the current JC.
 export const getReassignJobCards = async (req, res) => {
   try {
     const rm_item_code = String(req.body?.rm_item_code || "").trim();

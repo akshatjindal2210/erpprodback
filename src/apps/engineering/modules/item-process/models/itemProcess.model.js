@@ -4,6 +4,8 @@ import { JOB_CARD_STATUS_CODE } from "../../../../production/modules/jc/jobCard.
 import { getImsMapsSafe, canonicalCode } from "../../../../ims/lib/utils/erp-api/lookup/imsLookup.js";
 import { resolveProductionSnapshot } from "../../../../rmstore/modules/production/utils/erpItems.js";
 import { PROCESS_FLAGS, PROCESS_STAGE, flagsOf } from "../../process-master/models/processMaster.model.js";
+import { getAppConfigValue } from "../../../../core/configuration/models/appConfig.model.js";
+import { ENGINEERING_APP_CONFIG_KEYS } from "../../../lib/config/app.config.js";
 
 /** One row / item_dcode. API id = item_dcode. */
 export const PROCESS_TYPE = { PRIME: 1, FG: 2 };
@@ -11,6 +13,59 @@ export const PROCESS_TYPE_KEY = { [PROCESS_TYPE.PRIME]: "prime", [PROCESS_TYPE.F
 
 const IP = E.ITEM_PROCESS;
 const processCol = (type) => (type === PROCESS_TYPE.PRIME ? "prime_process" : "finish_process");
+
+/* ── Sections: approval in rm_approved / prime_approved / finish_approved; who did what in `audit` JSONB ── */
+
+export const SECTION = { RM: "rm", PRIME: "prime", FINISH: "finish" };
+const sectionOf = (type) => (type === PROCESS_TYPE.PRIME ? SECTION.PRIME : SECTION.FINISH);
+
+/** Column holding this section's approval, e.g. "rm_approved". */
+export function sectionApprovedSql(section) {
+  if (!Object.values(SECTION).includes(section)) throw new Error(`Unknown section: ${section}`);
+  return `${section}_approved`;
+}
+
+const HAS_RM_SQL = `(jsonb_typeof(rm_items) = 'array' AND jsonb_array_length(rm_items) > 0)`;
+/** Outer status = row has a section and every saved section is approved. */
+const OUTER_OK_SQL = `(
+  (${HAS_RM_SQL} OR prime_process IS NOT NULL OR finish_process IS NOT NULL)
+  AND (NOT ${HAS_RM_SQL} OR ${sectionApprovedSql(SECTION.RM)})
+  AND (prime_process IS NULL OR ${sectionApprovedSql(SECTION.PRIME)})
+  AND (finish_process IS NULL OR ${sectionApprovedSql(SECTION.FINISH)})
+)`;
+
+/** Recompute outer is_approved / approved_by / approved_at from the sections. */
+export async function syncOuterApproval(client, item_dcode, user = null) {
+  const sql = `UPDATE ${IP} SET
+      approved_by = CASE WHEN NOT ${OUTER_OK_SQL} THEN NULL WHEN is_approved THEN approved_by ELSE $2 END,
+      approved_at = CASE WHEN NOT ${OUTER_OK_SQL} THEN NULL WHEN is_approved THEN approved_at ELSE NOW() END,
+      is_approved = ${OUTER_OK_SQL}
+    WHERE item_dcode = $1`;
+  return client ? client.query(sql, [Number(item_dcode), user]) : dbQuery(sql, [Number(item_dcode), user]);
+}
+
+/**
+ * Change one section only (its *_approved column + its `audit` entry), then sync the outer status.
+ * edit = true → updated_by/at (created_by/at set once when the section is new).
+ * approved / approvedBy / approvedAt → that section's approval (edit without approval = pending).
+ * audit.<section> = { created_by, created_at, updated_by, updated_at, approved_by, approved_at }
+ */
+export async function touchSection(client, item_dcode, section, opts = {}) {
+  // Section write + outer sync always together (own transaction when the caller has none).
+  if (!client) return withTransaction((c) => touchSection(c, item_dcode, section, opts));
+  const { user = null, edit = true, approved = false, approvedBy = null, approvedAt = null } = opts;
+  const sql = `UPDATE ${IP} SET ${sectionApprovedSql(section)} = $5::boolean,
+    audit = jsonb_set(COALESCE(audit, '{}'::jsonb), ARRAY[$2::text],
+      COALESCE(audit->$2::text, jsonb_build_object('created_by', $3::text, 'created_at', NOW()::timestamp))
+      || CASE WHEN $4::boolean THEN jsonb_build_object('updated_by', $3::text, 'updated_at', NOW()::timestamp) ELSE '{}'::jsonb END
+      || jsonb_build_object(
+           'approved_by', CASE WHEN $5::boolean THEN COALESCE($6::text, $3::text) END,
+           'approved_at', CASE WHEN $5::boolean THEN COALESCE($7::timestamp, NOW()::timestamp) END))
+    WHERE item_dcode = $1`;
+  const params = [Number(item_dcode), section, user, edit === true, approved === true, approvedBy, approvedAt];
+  await client.query(sql, params);
+  await syncOuterApproval(client, item_dcode, approvedBy || user);
+}
 
 function httpError(statusCode, message) {
   const err = new Error(message);
@@ -178,9 +233,23 @@ async function buildStages(processJson, type) {
     { activeOnly: true }
   );
 
-  const processIds = formProcesses.map((p) => Number(p.process_id));
-  const dup = processIds.find((id, i) => processIds.indexOf(id) !== i);
-  if (dup) throw httpError(400, `${m.procById.get(dup)?.procname || `Process ${dup}`} is added more than once.`);
+  // Each process once per plan. Setting `eng_repeat_mid_process` = true: a MID process may repeat in another stage
+  // (never twice in the same stage; START / END stay once).
+  const repeatMid = (await getAppConfigValue(ENGINEERING_APP_CONFIG_KEYS.REPEAT_MID_PROCESS)) === "true";
+  const seen = new Set();
+  formStages.forEach((list, sIdx) => {
+    const inStage = new Set();
+    for (const p of list) {
+      const id = Number(p.process_id);
+      const proc = m.procById.get(id);
+      const name = proc?.procname || `Process ${id}`;
+      if (inStage.has(id)) throw httpError(400, `${name} is added twice in Stage ${sIdx + 1}.`);
+      const canRepeat = repeatMid && Number(proc?.stage) === PROCESS_STAGE.MID;
+      if (seen.has(id) && !canRepeat) throw httpError(400, `${name} is added more than once.`);
+      inStage.add(id);
+      seen.add(id);
+    }
+  });
 
   const isPrime = type === PROCESS_TYPE.PRIME;
   const needFlag = isPrime ? "prime" : "fg";
@@ -268,7 +337,7 @@ export async function findPrimeIdsByItems(itemDcodes = [], { approvedOnly = true
     primes.add(prime);
   }
 
-  const approvedSql = approvedOnly ? " AND is_approved = true" : "";
+  const approvedSql = approvedOnly ? ` AND ${sectionApprovedSql(SECTION.PRIME)}` : "";
   const rows = await dbQuery(
     `SELECT item_dcode FROM ${IP}
      WHERE item_dcode = ANY($1::int[]) AND is_deleted = false AND prime_process IS NOT NULL${approvedSql}`,
@@ -283,25 +352,29 @@ export async function findPrimeIdsByItems(itemDcodes = [], { approvedOnly = true
   return out;
 }
 
+/** Approval + audit come from this type's own section (Prime → prime_approved + audit.prime, Finish → finish_*). */
 function mapPlanRow(r, type) {
   const raw = type === PROCESS_TYPE.PRIME ? r.prime_process : r.finish_process;
+  const section = sectionOf(type);
+  const a = r.audit?.[section] || {};
   return {
     id: Number(r.item_dcode),
     type,
     item_dcode: Number(r.item_dcode),
     process: cleanProcessJson(raw),
     rm_items: r.rm_items,
-    is_approved: r.is_approved === true,
-    approved_by: r.approved_by,
-    approved_at: r.approved_at,
-    created_by: r.created_by,
-    created_at: r.created_at,
-    updated_by: r.updated_by,
-    updated_at: r.updated_at,
+    is_approved: r[`${section}_approved`] === true,
+    approved_by: a.approved_by ?? null,
+    approved_at: a.approved_at ?? null,
+    created_by: a.created_by ?? r.created_by,
+    created_at: a.created_at ?? r.created_at,
+    updated_by: a.updated_by ?? r.updated_by,
+    updated_at: a.updated_at ?? r.updated_at,
   };
 }
 
 const PLAN_COLS = `item_dcode, rm_items, prime_process, finish_process,
+            rm_approved, prime_approved, finish_approved, audit,
             is_approved, approved_by, approved_at,
             created_by, created_at, updated_by, updated_at`;
 
@@ -311,7 +384,7 @@ export async function findPlans({ type, id = null, item_dcode = null, approvedOn
   const values = [];
   if (id != null) conds.push(`item_dcode = $${values.push(Number(id))}`);
   if (item_dcode != null) conds.push(`item_dcode = $${values.push(Number(item_dcode))}`);
-  if (approvedOnly) conds.push(`is_approved = true`);
+  if (approvedOnly) conds.push(sectionApprovedSql(sectionOf(type)));
   const rows = await dbQuery(
     `SELECT ${PLAN_COLS}
      FROM ${IP} WHERE ${conds.join(" AND ")} ORDER BY item_dcode DESC`,
@@ -395,7 +468,14 @@ function hasPlan(row, type) {
   return type === PROCESS_TYPE.PRIME ? row?.prime_process != null : row?.finish_process != null;
 }
 
-async function upsertPlan(client, { type, item_dcode, process, rm_items = [], user, allowUpdate = true }) {
+/** Save the process, then mark only this section (Prime / Finish) as edited + pending. */
+async function upsertPlan(client, args) {
+  const out = await upsertPlanRow(client, args);
+  await touchSection(client, args.item_dcode, sectionOf(args.type), { user: args.user });
+  return out;
+}
+
+async function upsertPlanRow(client, { type, item_dcode, process, rm_items = [], user, allowUpdate = true }) {
   const { rows: found } = await client.query(
     `SELECT item_dcode, rm_items, prime_process, finish_process, is_deleted
      FROM ${IP} WHERE item_dcode = $1 FOR UPDATE`,
@@ -527,7 +607,7 @@ export async function savePrime({ item_dcode, processJson, rm_items, user, allow
   const engRow = await getEngRow(itemDcode);
   const existingRm = rmObjectsFrom({ rm_items: engRow?.rm_items });
   // First prime process on an RM-only row needs that RM approved first.
-  if (existingRm.length && engRow?.prime_process == null && engRow?.is_approved !== true) {
+  if (existingRm.length && engRow?.prime_process == null && engRow?.rm_approved !== true) {
     throw httpError(400, "RM is pending approval. Approve it in Item RM Master first.");
   }
   const snap = existingRm.length
@@ -544,16 +624,21 @@ export async function savePrime({ item_dcode, processJson, rm_items, user, allow
     throw httpError(400, "Connecting process is already used in a stage.");
   }
   const process = buildProcessJson({ stages, connecting });
-  return withTransaction((client) =>
-    upsertPlan(client, {
+  return withTransaction(async (client) => {
+    const out = await upsertPlan(client, {
       type: PROCESS_TYPE.PRIME,
       item_dcode: itemDcode,
       process,
       rm_items: snap.rm_items,
       user,
       allowUpdate,
-    })
-  );
+    });
+    // RM was blank and came with this save → its own section (pending; approve it in Item RM Master).
+    if (!existingRm.length && rmObjectsFrom({ rm_items: snap.rm_items }).length) {
+      await touchSection(client, itemDcode, SECTION.RM, { user });
+    }
+    return out;
+  });
 }
 
 export async function deletePrime({ id, user }) {
@@ -570,7 +655,8 @@ export async function deletePrime({ id, user }) {
       await client.query(
         `UPDATE ${IP}
          SET is_deleted = true, deleted_by = $2, deleted_at = NOW(),
-             prime_process = NULL, finish_process = NULL, rm_items = '[]'::jsonb,
+             prime_process = NULL, finish_process = NULL, rm_items = '[]'::jsonb, audit = '{}'::jsonb,
+             rm_approved = false, prime_approved = false, finish_approved = false,
              is_approved = false, approved_by = NULL, approved_at = NULL
          WHERE item_dcode = $1 AND is_deleted = false`,
         [itemDcode, user]
@@ -601,7 +687,8 @@ export async function deletePrime({ id, user }) {
     await client.query(
       `UPDATE ${IP}
        SET is_deleted = true, deleted_by = $2, deleted_at = NOW(),
-           prime_process = NULL, finish_process = NULL, rm_items = '[]'::jsonb,
+           prime_process = NULL, finish_process = NULL, rm_items = '[]'::jsonb, audit = '{}'::jsonb,
+             rm_approved = false, prime_approved = false, finish_approved = false,
            is_approved = false, approved_by = NULL, approved_at = NULL
        WHERE item_dcode = ANY($1::int[]) AND is_deleted = false`,
       [[...new Set([itemDcode, ...fgIds])], user]
@@ -666,13 +753,12 @@ export async function setPlanApproval({ type, id, approved, user }) {
   const ok = approved === true;
   const col = processCol(type);
   const [row] = await dbQuery(
-    `UPDATE ${IP}
-     SET is_approved = $2, approved_by = $3, approved_at = $4, updated_by = $5, updated_at = NOW()
-     WHERE item_dcode = $1 AND is_deleted = false AND ${col} IS NOT NULL
-     RETURNING item_dcode`,
-    [itemDcode, ok, ok ? user : null, ok ? new Date() : null, user]
+    `SELECT item_dcode FROM ${IP} WHERE item_dcode = $1 AND is_deleted = false AND ${col} IS NOT NULL`,
+    [itemDcode]
   );
   if (!row) throw httpError(404, "Process plan not found.");
+  // Only this section's approval changes; RM / the other process keep theirs.
+  await touchSection(null, itemDcode, sectionOf(type), { user, edit: false, approved: ok, approvedBy: user });
   return { id: itemDcode, is_approved: ok };
 }
 
@@ -687,17 +773,20 @@ export async function deleteFg({ id, user }) {
     if (!found.length) throw httpError(404, "Finish process not found.");
 
     if (found[0].prime_process != null) {
+      // Only the Finish section goes; Prime / RM keep their approval.
       await client.query(
         `UPDATE ${IP}
-         SET finish_process = NULL, updated_by = $2, updated_at = NOW(),
-             is_approved = false, approved_by = NULL, approved_at = NULL
+         SET finish_process = NULL, audit = COALESCE(audit, '{}'::jsonb) - 'finish', finish_approved = false,
+             updated_by = $2, updated_at = NOW()
          WHERE item_dcode = $1`,
         [itemDcode, user]
       );
+      await syncOuterApproval(client, itemDcode, user);
     } else {
       await client.query(
         `UPDATE ${IP}
-         SET is_deleted = true, deleted_by = $2, deleted_at = NOW(), finish_process = NULL,
+         SET is_deleted = true, deleted_by = $2, deleted_at = NOW(), finish_process = NULL, audit = '{}'::jsonb,
+             rm_approved = false, prime_approved = false, finish_approved = false,
              is_approved = false, approved_by = NULL, approved_at = NULL
          WHERE item_dcode = $1 AND is_deleted = false`,
         [itemDcode, user]

@@ -59,6 +59,7 @@ export async function createAuditTables() {
       patchCol("score_pct", "NUMERIC(6, 2)"),
       patchCol("score_at", "TIMESTAMP"),
       patchCol("result_rejected", "BOOLEAN NOT NULL DEFAULT false"),
+      patchCol("complete_remarks", "TEXT"), // remark entered on location Complete
     ],
   });
 }

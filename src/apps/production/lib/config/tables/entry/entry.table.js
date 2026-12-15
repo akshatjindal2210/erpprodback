@@ -1,14 +1,14 @@
 import dbQuery from "../../../../../../config/db/db.js";
 import { PRODUCTION_TABLES as T } from "../../../../../../config/db/dbTables.js";
-import { dropColumnsIfExist } from "../../../../../../config/db/ensureDbColumns.js";
+import { dropColumnsIfExist, ensureColumns, patchCol } from "../../../../../../config/db/ensureDbColumns.js";
 
 /**
  * prod_entry — final short schema (CREATE only).
  * Live renames → migrations/v5.2.10/prodEntryTrayBinBackfill.js
  *
- * rproc/nproc · opid/opname · qcid/qcname · tqty/pqty/lqty/rqty/oqty · i4qty
+ * rproc/nproc · rstage (current = run stage; a process may repeat in another stage; NULL = old rows) · opid/opname · qcid/qcname · tqty/pqty/lqty/rqty/oqty · i4qty
  * outbin/inbin · coildocnos · remark · audit userc/datec …
- * delete = hard DELETE (activity_logs + prod_bin_tx_log for history)
+ * delete = hard DELETE (activity_logs + prod_bin_transaction_log for history)
  */
 
 export async function createProdEntryTable() {
@@ -24,6 +24,7 @@ export async function createProdEntryTable() {
       endtime     TIMESTAMP,
       rproc       INTEGER,
       nproc       INTEGER,
+      rstage      INTEGER,
       opid        VARCHAR(200),
       opname      TEXT,
       qcid        VARCHAR(50),
@@ -54,6 +55,10 @@ export async function createProdEntryTable() {
     CREATE INDEX IF NOT EXISTS prod_entry_datec_idx ON ${T.ENTRY} (datec DESC);
   `);
 
+  // Run (current) stage — a process may repeat in another stage. NULL on old rows = match by process only.
+  await ensureColumns(dbQuery, T.ENTRY, [patchCol("rstage", "INTEGER")]);
+
   // Drop legacy soft-delete columns if present on older DBs.
-  await dropColumnsIfExist(dbQuery, T.ENTRY, ["is_deleted", "userd", "dated"]);
+  // nstage: short-lived test column (next stage is worked out from the route, never stored).
+  await dropColumnsIfExist(dbQuery, T.ENTRY, ["is_deleted", "userd", "dated", "nstage"]);
 }

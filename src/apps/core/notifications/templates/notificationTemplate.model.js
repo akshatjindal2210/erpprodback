@@ -7,7 +7,8 @@ const TABLE = M.NOTIFICATION_TEMPLATES;
 export const TRIGGER_EVENTS = ["add", "edit", "delete", "approve"];
 export const RECIPIENT_TYPES = ["attribute", "role", "department", "designation", "user"];
 export const SEND_VIA_OPTIONS = ["none", "free", "paid"];
-export const AUDIENCE_KEYS = ["departments", "designations", "attributes", "roles", "users"];
+/** record_users = people named on the saved record itself (e.g. audit assigned users) — see RECORD_USER_PICKERS. */
+export const AUDIENCE_KEYS = ["departments", "designations", "attributes", "roles", "users", "record_users"];
 
 const ALLOWED_SORT_FIELDS = ["id", "module_id", "name", "is_active", "created_at", "updated_at"];
 const ALLOWED_UPDATE_FIELDS = [
@@ -72,6 +73,7 @@ export function normalizeAudience(raw) {
     attributes: normalizeAudienceDim(src.attributes),
     roles: normalizeAudienceDim(src.roles),
     users: normalizeAudienceDim(src.users),
+    record_users: normalizeAudienceDim(src.record_users),
   };
 }
 

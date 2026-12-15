@@ -247,7 +247,7 @@ export function scheduleBalanceQty(row) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-/** balance_qty <= 0 → Complete (Plan / Running / Ready). Manual Complete bhi. */
+/** balance_qty <= 0 → Complete (Plan / Running / Ready); manual Complete also applies. */
 export function isScheduleCompleteRow(row) {
   const st = Number(row?.db_is_planned ?? row?.is_planned ?? SCHEDULE_PLAN_STATUS.PENDING);
   const bal = scheduleBalanceQty(row);

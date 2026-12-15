@@ -81,6 +81,7 @@ export async function listTxLog(req, res) {
       journey: filters.journey || req.body?.journey || null,
       from_date: filters.from_date || req.body?.from_date || null,
       to_date: filters.to_date || req.body?.to_date || null,
+      bin: filters.bin || req.body?.bin || null, // one bin's entries (bin code)
     });
     return res.json({ success: true, ...data });
   } catch (err) {

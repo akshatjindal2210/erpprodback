@@ -89,6 +89,7 @@ export function createInventoryAuditList({
        al.score_pct,
        al.score_at,
        COALESCE(al.result_rejected, false) AS result_rejected,
+       al.complete_remarks,
        ${sqlLocationNo("lm")} AS location_no,
        u_loc.name AS assigned_user_name,
        u_plan.name AS plan_assigned_user_name
@@ -298,4 +299,14 @@ export async function assertAuditLocationIdsForAppType(locationIds, appType, { c
   if (bad.length) {
     throw new Error(`Locations must be ${expected} racks only (${bad.length} mismatch)`);
   }
+}
+
+/** Location Complete remark (IMS + RM): required on a difference (missing / extra) or a reject. */
+export function resolveCompleteRemarks({ comparison, resultRejected, remarks }) {
+  const text = String(remarks ?? "").trim().slice(0, 1000) || null;
+  const hasDifference = comparison?.missing?.length > 0 || comparison?.extra?.length > 0;
+  if (!text && (hasDifference || resultRejected)) {
+    throw Object.assign(new Error("Remark is required when the location has a difference or is rejected."), { status: 400 });
+  }
+  return text;
 }

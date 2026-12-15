@@ -21,7 +21,7 @@ async function mapGateToIrRow(gate, accName = null, docRows = null) {
   if (!gate || typeof gate !== "object") return gate;
   const meta = parseReceivingMeta(gate.receiving_meta);
 
-  // list se rows aayi hain to wahi use karo, warna 1 query (update/delete ke liye)
+  // Reuse list rows when supplied; otherwise run one query for update/delete.
   const rows = docRows ?? (await irDocuments.listActive(gate.uid, { metadata: true }));
   const receivingfile = receivingFileFromRows(rows);
   const receiving_documents = receivingDocumentsFromRows(rows);

@@ -10,8 +10,8 @@ import { RM_STICKER_HEIGHT_MM, RM_STICKER_WIDTH_MM } from "../../../rmstore/lib/
 
 const W = RM_STICKER_WIDTH_MM;
 const H = RM_STICKER_HEIGHT_MM;
-const FORM_CODE = "QA/F/56 - 02";
-const FORM_REV = "19/09/2026";
+const FORM_CODE = "QA/F/52 - 02";
+const FORM_REV = "19/12/2026";
 const PER_CARD = 7;
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
@@ -81,16 +81,36 @@ html,body,.sticker-wrap,.sticker-card{
   padding:0.7mm 1mm;text-align:left;vertical-align:middle;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#000;background:#fff;
 }
+.route-card .rc-meta th.rc-desc-h,
+.route-card .rc-meta td.rc-desc{
+  white-space:normal;overflow:hidden;text-overflow:ellipsis;
+  line-height:1.2;vertical-align:top;height:7mm;
+  /* rowspan cells are not :last-child — drop bottom so it does not stack on .rc-pair */
+  border-bottom:none !important;
+}
+.route-card .rc-meta tr.rc-desc-pad{height:3.5mm;border:none}
+.route-card .rc-meta tr.rc-after-desc th,
+.route-card .rc-meta tr.rc-after-desc td{
+  border-top:1px solid #000;
+}
+.route-card .rc-meta td.rc-mrn{
+  white-space:normal;overflow:hidden;text-overflow:ellipsis;
+  line-height:1.15;vertical-align:top;
+}
 .route-card .rc-meta th,.route-card .rc-meta td{border-bottom:1px solid #000;border-right:1px solid #000}
 .route-card .rc-meta col.rc-c1,.route-card .rc-pair col.rc-c1{width:18mm}
+/* Meta / pair seam: only one 1px line (pair first row top) */
 .route-card .rc-meta tr:last-child th,.route-card .rc-meta tr:last-child td{border-bottom:none}
-.route-card .rc-pair{width:100%;border-collapse:collapse;table-layout:fixed}
+.route-card .rc-pair{width:100%;border-collapse:collapse;table-layout:fixed;border-spacing:0}
 .route-card .rc-pair col.rc-c3{width:6.2mm}
 .route-card .rc-pair col.rc-c4{width:11mm}
 .route-card .rc-pair col.rc-c5{width:15mm}
-.route-card .rc-pair th,.route-card .rc-pair td{border-top:1px solid #000;border-right:1px solid #000}
+/* Single horizontal rules — bottom only (avoids bold double top+bottom in print) */
+.route-card .rc-pair th,.route-card .rc-pair td{
+  border-top:none;border-bottom:1px solid #000;border-right:1px solid #000;
+}
+.route-card .rc-pair tr:first-child th,.route-card .rc-pair tr:first-child td{border-top:1px solid #000}
 .route-card .rc-pair td:last-child,.route-card .rc-pair th:last-child{border-right:none}
-.route-card .rc-pair tr:last-child th,.route-card .rc-pair tr:last-child td{border-bottom:1px solid #000}
 .route-card .rc-pair td.rc-datehead{text-align:center}
 .route-card .rc-stage td{height:4.5mm;text-align:center}
 .route-card .rc-stage .rc-name{text-align:left}
@@ -150,15 +170,21 @@ export async function printRouteCard(card, printedBy) {
   const p = (n) => String(n).padStart(2, "0");
   const h = now.getHours();
   const printedAt = `${p(now.getDate())}/${p(now.getMonth() + 1)}/${now.getFullYear()} ${p(h % 12 || 12)}:${p(now.getMinutes())} ${h >= 12 ? "PM" : "AM"}`;
-  const cell = (label, value) => `<tr><th>${esc(label)}</th><td>${esc(value || "—")}</td></tr>`;
-  const pair = (a, av, b, bv) => `<tr><th>${esc(a)}</th><td>${esc(av || "—")}</td><th colspan="2">${esc(b)}</th><td>${esc(bv || "—")}</td></tr>`;
+  const cell = (label, value, tdClass = "", trClass = "") =>
+    `<tr${trClass ? ` class="${trClass}"` : ""}><th>${esc(label)}</th><td${tdClass ? ` class="${tdClass}"` : ""}>${esc(value || "—")}</td></tr>`;
+  const pair = (a, av, b, bv, { blankB = false } = {}) => {
+    const right = blankB ? esc(bv ?? "") : esc(bv || "—");
+    return `<tr><th>${esc(a)}</th><td>${esc(av || "—")}</td><th colspan="2">${esc(b)}</th><td>${right}</td></tr>`;
+  };
+  const showQty = Boolean(jc.show_qty);
 
   const pages = [];
   for (let i = 0; i < stages.length; i += PER_CARD) {
     const rows = stages.slice(i, i + PER_CARD).map((s) => `<tr class="rc-stage">
         <td class="rc-name" colspan="2">${esc(s.process)}</td>
-        <td class="rc-tick"><span class="rc-box">${s.status === "Done" ? "✓" : ""}</span></td>
-        <td></td><td></td>
+        <td class="rc-tick"><span class="rc-box">${s.checked ? "✓" : ""}</span></td>
+        <td></td>
+        <td class="rc-datehead">${esc(s.date || "")}</td>
       </tr>`).join("");
     pages.push(`<div id="html-content-holder" class="rm-sticker route-card" style="background:#fff;width:100%;height:100%;box-sizing:border-box;overflow:hidden;">
     <div class="rc-sheet">
@@ -174,24 +200,28 @@ export async function printRouteCard(card, printedBy) {
         <div class="rc-top">
           <table class="rc-meta">
             <colgroup><col class="rc-c1"><col></colgroup>
-            ${cell("Entry No", jc.docno)}
+            ${cell("Job Card No", jc.jc_no)}
             ${cell("Item Code", jc.item_code)}
-            ${cell("Item Desc", jc.item_name)}
-            ${jc.coil ? cell("MRN", jc.coil) : ""}
-            ${cell("QC", jc.inspector)}
+            <tr>
+              <th rowspan="2" class="rc-desc-h">Item Desc</th>
+              <td rowspan="2" class="rc-desc">${esc(jc.item_name || "—")}</td>
+            </tr>
+            <tr class="rc-desc-pad"></tr>
+            ${jc.mrn_uid ? cell("MRN UID", jc.mrn_uid, "rc-mrn", "rc-after-desc") : ""}
           </table>
           <div class="rc-qr">
             <div class="st-qr-wrap">${qrUrl ? `<img src="${qrUrl}" alt="${esc(jc.jc_no)}" />` : ""}</div>
-            ${jc.jobcardno && jc.docno ? `<div class="st-qr-uid">${esc(`${jc.jobcardno}_${jc.docno}`)}</div>` : ""}
+            ${jc.qr_label ? `<div class="st-qr-uid">${esc(jc.qr_label)}</div>` : ""}
           </div>
         </div>
         <table class="rc-pair">
           <colgroup><col class="rc-c1"><col><col class="rc-c3"><col class="rc-c4"><col class="rc-c5"></colgroup>
-          ${pair("Date", jc.date, "Qty", jc.qty)}
+          ${pair("Date", jc.date, "Qty", jc.qty, { blankB: !showQty })}
           ${pair("Run Machine", jc.run_machine, "Next Machine", jc.next_machine)}
           ${pair("Run Process", jc.run_process, "Next Process", jc.next_process)}
           <tr>
-            <th>Job Card No</th><td colspan="3">${esc(jc.jc_no)}</td>
+            <th colspan="2">Process</th>
+            <th colspan="2" class="rc-datehead">Status</th>
             <td class="rc-datehead">DATE</td>
           </tr>
           ${rows}

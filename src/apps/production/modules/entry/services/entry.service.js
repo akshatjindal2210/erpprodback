@@ -55,22 +55,37 @@ function jcOf(row = {}) {
 
 /**
  * Entry route = JC plan picks (by stageno) → Prime Connecting → Finish stages/End.
+ * Each step has a stage_no: plan steps keep the JC stageno; later steps continue the numbering.
+ * A process may repeat in another stage, so a step = stage + process (machines of one stage = one step).
  * Last step → at_end (UI shows "End", no next_proc).
  */
 async function buildEntryProcessRoute(planRows = [], itemdcode = null) {
   const route = [];
   const seen = new Set();
-  const push = (proccode, procname, kind) => {
+  const planProcs = new Set();
+  let lastStage = 0;
+  const push = (proccode, procname, kind, stageNo = null) => {
     const id = Number(proccode);
-    if (!(id > 0) || seen.has(id)) return;
-    seen.add(id);
-    route.push({ proccode: id, procname: procname || null, kind });
+    if (!(id > 0)) return;
+    if (kind === "plan") {
+      // Old plan rows without a stage: one step per process (as before).
+      if (!(Number(stageNo) > 0) && planProcs.has(id)) return;
+      planProcs.add(id);
+    } else if (planProcs.has(id)) {
+      return; // Connecting / finish / end never repeat a JC plan process (same as before).
+    }
+    const stage = Number(stageNo) > 0 ? Number(stageNo) : lastStage + 1;
+    const key = `${stage}:${id}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    lastStage = Math.max(lastStage, stage);
+    route.push({ proccode: id, procname: procname || null, kind, stage_no: stage });
   };
 
   const byStage = [...(planRows || [])].sort(
     (a, b) => (Number(a.stage_no) || 0) - (Number(b.stage_no) || 0) || (Number(a.proccode) || 0) - (Number(b.proccode) || 0)
   );
-  for (const r of byStage) push(r.proccode, null, "plan");
+  for (const r of byStage) push(r.proccode, null, "plan", r.stage_no);
 
   const dcode = Number(itemdcode);
   if (dcode > 0) {
@@ -122,20 +137,57 @@ async function buildEntryProcessRoute(planRows = [], itemdcode = null) {
   return route;
 }
 
-function resolveNextOnRoute(route = [], runProc = null) {
+/** Route step of the run process: its stage when known (process may repeat), else the first one. */
+function routeIndexOf(route = [], runProc = null, runStage = null) {
   const run = Number(runProc);
-  if (!(run > 0) || !route.length) {
-    return { next_proc: null, next_name: null, at_end: false };
+  if (!(run > 0)) return -1;
+  const stage = Number(runStage);
+  if (stage > 0) {
+    const exact = route.findIndex((r) => Number(r.proccode) === run && Number(r.stage_no) === stage);
+    if (exact >= 0) return exact;
   }
-  const idx = route.findIndex((r) => Number(r.proccode) === run);
-  if (idx < 0) return { next_proc: null, next_name: null, at_end: false };
-  if (idx >= route.length - 1) return { next_proc: null, next_name: null, at_end: true };
+  return route.findIndex((r) => Number(r.proccode) === run);
+}
+
+function resolveNextOnRoute(route = [], runProc = null, runStage = null) {
+  const empty = { run_stage: null, next_proc: null, next_stage: null, next_name: null, at_end: false };
+  if (!route.length) return empty;
+  const idx = routeIndexOf(route, runProc, runStage);
+  if (idx < 0) return empty;
+  const run_stage = Number(route[idx].stage_no) || null;
+  if (idx >= route.length - 1) return { ...empty, run_stage, at_end: true };
   const next = route[idx + 1];
   return {
+    run_stage,
     next_proc: Number(next.proccode) || null,
+    next_stage: Number(next.stage_no) || null,
     next_name: next.procname || null,
     at_end: false,
   };
+}
+
+/**
+ * Bin stage check — only when the run process repeats in this JC's plan; else none (process only, as before).
+ * prev_stage = route step before run_stage (input bins come from there): plan stages from prod_plan;
+ * connecting / finish steps continue +1 after the last plan stage.
+ */
+async function binStageCheck(jc, runProc, runStage) {
+  const none = { run_stage: null, prev_stage: null };
+  const pjc = String(jc || "").trim();
+  const proc = Number(runProc);
+  const stage = Number(runStage);
+  if (!pjc || !(proc > 0) || !(stage > 0)) return none;
+  const [row] = await dbQuery(
+    `SELECT COUNT(DISTINCT stageno) FILTER (WHERE proccode = $3) AS uses,
+            MAX(stageno) FILTER (WHERE stageno < $2) AS below,
+            MAX(stageno) AS last
+     FROM ${T.PLAN}
+     WHERE pjobcardno = $1 AND stageno IS NOT NULL`,
+    [pjc, stage, proc]
+  );
+  if (!(Number(row?.uses) > 1)) return none;
+  const last = Number(row?.last) || 0;
+  return { run_stage: stage, prev_stage: stage > last ? stage - 1 : Number(row?.below) || null };
 }
 
 /** Plan lines for JC autofill (running first) + Eng route for Next Process. */
@@ -165,13 +217,18 @@ export async function jcPlan(body = {}) {
   const route = await buildEntryProcessRoute(rows, itemdcode);
 
   let run = Number(body.run_proc ?? body.proccode);
+  let runStage = Number(body.run_stage ?? body.rstage) || null;
   const mac = Number(body.maccode ?? body.machine);
-  if (!(run > 0) && mac > 0) {
-    const line = rows.find((r) => Number(r.maccode) === mac);
-    run = Number(line?.proccode) || null;
+  // No stage sent: the plan line of this machine / process (rows are running-first) gives the process and its stage.
+  if (!(runStage > 0) && (mac > 0 || run > 0)) {
+    const line = rows.find(
+      (r) => (!(mac > 0) || Number(r.maccode) === mac) && (!(run > 0) || Number(r.proccode) === run)
+    );
+    if (!(run > 0)) run = Number(line?.proccode) || null;
+    runStage = Number(line?.stage_no) || null;
   }
 
-  const next = resolveNextOnRoute(route, run);
+  const next = resolveNextOnRoute(route, run, runStage);
   return {
     data: rows,
     total: rows.length,
@@ -317,11 +374,13 @@ export async function scanEntryBin(body = {}) {
   const jc = body.jc ?? body.pjobcardno;
   const role = body.role || body.target || "output";
   const run_proc = Number(body.run_proc ?? body.rproc);
+  const stages = await binStageCheck(jc, run_proc, body.run_stage ?? body.rstage);
   try {
     assertTrayEligibleForPe(enriched, {
       jc,
       role,
       run_proc: run_proc > 0 ? run_proc : null,
+      ...stages,
     });
   } catch (err) {
     throw httpErr(err.statusCode || err.status || 409, err.message || "Bin does not match job card / process.");
@@ -340,11 +399,13 @@ export async function linkedBins(body = {}) {
 
 export async function binOptions(body = {}) {
   const run = Number(body.run_proc ?? body.rproc);
+  const jc = body.jc ?? body.pjobcardno;
   return listEntryBinOptions({
-    pjobcardno: body.jc ?? body.pjobcardno,
+    pjobcardno: jc,
     machine: body.machine ?? body.maccode,
     role: body.role || body.target || "output",
     run_proc: run > 0 ? run : null,
+    ...(await binStageCheck(jc, run, body.run_stage ?? body.rstage)),
     search: body.search,
     limit: body.limit,
   });
@@ -379,7 +440,7 @@ export async function get(body = {}, permission = null) {
 }
 
 /**
- * Create entry + optional bin_flow → live tray + append-only prod_bin_tx_log.
+ * Create entry + optional bin_flow → live tray + append-only prod_bin_transaction_log.
  */
 export async function create(body = {}, ctx = {}) {
   const { actor = "user", permission = null, user = null } = ctx;

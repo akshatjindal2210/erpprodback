@@ -1,16 +1,18 @@
 import dbQuery, { withTransaction } from "../../../../../config/db/db.js";
 import { ENGINEERING_TABLES as E } from "../../../../../config/db/dbTables.js";
 import { canonicalCode } from "../../../../ims/lib/utils/erp-api/lookup/imsLookup.js";
-import { resolvePrimeItemDcode } from "../../../../engineering/modules/item-process/models/itemProcess.model.js";
+import { resolvePrimeItemDcode, SECTION, sectionApprovedSql, syncOuterApproval, touchSection } from "../../../../engineering/modules/item-process/models/itemProcess.model.js";
 import { fgLabelMap, resolveProductionSnapshot } from "../utils/erpItems.js";
 import { enrichProductionRow } from "../utils/productionRmHelpers.js";
 
 /**
  * Item RM lives on Engineering `eng_item_process.rm_items` (one row per prime item).
- * RM Store writes `rm_items` + the row approval (is_approved / approved_by / approved_at, shared with the process);
- * process columns are never touched.
+ * RM Store writes `rm_items` + `rm_approved` + `audit.rm` (who / when); Prime / Finish are never touched.
+ * Outer row is_approved is recomputed from all sections (syncOuterApproval).
  */
 const TBL = E.ITEM_PROCESS;
+const RM_OK = sectionApprovedSql(SECTION.RM);
+const rmTs = (key) => `NULLIF(audit->'rm'->>'${key}', '')::timestamp`;
 
 function httpError(statusCode, message) {
   const err = new Error(message);
@@ -21,29 +23,29 @@ function httpError(statusCode, message) {
 const SELECT_COLS = `
   item_dcode,
   rm_items,
-  is_approved AS approved,
-  approved_by,
-  approved_at,
+  ${RM_OK} AS approved,
+  audit->'rm'->>'approved_by' AS approved_by,
+  ${rmTs("approved_at")} AS approved_at,
   is_deleted,
   deleted_by,
   deleted_at,
-  created_by,
-  created_at,
-  updated_by,
-  updated_at
+  COALESCE(audit->'rm'->>'created_by', created_by) AS created_by,
+  COALESCE(${rmTs("created_at")}, created_at) AS created_at,
+  COALESCE(audit->'rm'->>'updated_by', updated_by) AS updated_by,
+  COALESCE(${rmTs("updated_at")}, updated_at) AS updated_at
 `;
 
 const HAS_RM = `jsonb_typeof(COALESCE(rm_items, '[]'::jsonb)) = 'array' AND jsonb_array_length(COALESCE(rm_items, '[]'::jsonb)) > 0`;
 
 const FILTER_COLUMN = {
   item_dcode: "item_dcode",
-  approved: "is_approved",
+  approved: RM_OK,
 };
 
 const SORT_COLUMN = {
   item_dcode: "item_dcode",
   item_code: "item_dcode",
-  approved: "is_approved",
+  approved: "approved",
   created_at: "created_at",
   updated_at: "updated_at",
 };
@@ -186,7 +188,7 @@ export const findProductionFgForRmWire = async ({ item_code, item_dcode } = {}) 
          SELECT 1 FROM jsonb_array_elements(COALESCE(rm_items, '[]'::jsonb)) elem
          WHERE ${rmMatch.join(" OR ")}
        )
-     ORDER BY is_approved DESC NULLS LAST, item_dcode DESC
+     ORDER BY ${RM_OK} DESC, item_dcode DESC
      LIMIT 1`,
     values
   );
@@ -223,7 +225,7 @@ export async function findApprovedFgItemsForRmWire({ item_code, item_dcode } = {
     `SELECT DISTINCT item_dcode
      FROM ${TBL}
      WHERE is_deleted = false
-       AND is_approved = true
+       AND ${RM_OK}
        AND ${HAS_RM}
        AND EXISTS (
          SELECT 1 FROM jsonb_array_elements(COALESCE(rm_items, '[]'::jsonb)) elem
@@ -238,7 +240,7 @@ export async function findApprovedFgItemsForRmWire({ item_code, item_dcode } = {
 /** Approved RM lists. Wire order in rm_items is the sequence (1 = primary). */
 export async function findApprovedProductionRowsLite() {
   const rows = await dbQuery(
-    `SELECT item_dcode, rm_items FROM ${TBL} WHERE is_deleted = false AND is_approved = true AND ${HAS_RM}`
+    `SELECT item_dcode, rm_items FROM ${TBL} WHERE is_deleted = false AND ${RM_OK} AND ${HAS_RM}`
   );
   return attachFgLabels(rows);
 }
@@ -274,24 +276,22 @@ export async function saveProductionRm({ item_dcode, rm_items, user, allowUpdate
     if (alive) {
       if (prev.length && prev.join() === rmDcodes(rm).join()) return { changed: false };
       await client.query(
-        `UPDATE ${TBL}
-         SET rm_items = $2::jsonb, updated_by = $3, updated_at = NOW(),
-             is_approved = $4, approved_by = $5, approved_at = $6
-         WHERE item_dcode = $1`,
-        [dcode, json, user, ok, approvedBy, approvedAt]
+        `UPDATE ${TBL} SET rm_items = $2::jsonb, updated_by = $3, updated_at = NOW() WHERE item_dcode = $1`,
+        [dcode, json, user]
       );
     } else {
       await client.query(
-        `INSERT INTO ${TBL} (item_dcode, rm_items, created_by, is_approved, approved_by, approved_at)
-         VALUES ($1, $2::jsonb, $3, $4, $5, $6)
+        `INSERT INTO ${TBL} (item_dcode, rm_items, created_by)
+         VALUES ($1, $2::jsonb, $3)
          ON CONFLICT (item_dcode) DO UPDATE SET
            rm_items = EXCLUDED.rm_items, is_deleted = false, deleted_by = NULL, deleted_at = NULL,
-           created_by = EXCLUDED.created_by, created_at = NOW(),
-           is_approved = EXCLUDED.is_approved, approved_by = EXCLUDED.approved_by,
-           approved_at = EXCLUDED.approved_at`,
-        [dcode, json, user, ok, approvedBy, approvedAt]
+           created_by = EXCLUDED.created_by, created_at = NOW(), audit = '{}'::jsonb,
+           rm_approved = false, prime_approved = false, finish_approved = false`,
+        [dcode, json, user]
       );
     }
+    // Only the RM section changes (Prime / Finish approval untouched).
+    await touchSection(client, dcode, SECTION.RM, { user, approved: ok, approvedBy, approvedAt });
     return { changed: true };
   });
 }
@@ -300,13 +300,12 @@ export async function saveProductionRm({ item_dcode, rm_items, user, allowUpdate
 export async function setProductionRmApproval({ item_dcode, fields }) {
   const ok = fields?.approved === true;
   const [row] = await dbQuery(
-    `UPDATE ${TBL}
-     SET is_approved = $2, approved_by = $3, approved_at = $4
-     WHERE item_dcode = $1 AND is_deleted = false AND ${HAS_RM}
-     RETURNING item_dcode`,
-    [Number(item_dcode), ok, ok ? fields.approved_by ?? null : null, ok ? fields.approved_at ?? new Date() : null]
+    `SELECT item_dcode FROM ${TBL} WHERE item_dcode = $1 AND is_deleted = false AND ${HAS_RM}`,
+    [Number(item_dcode)]
   );
   if (!row) throw httpError(404, "RM mapping not found.");
+  const by = ok ? fields.approved_by ?? null : null;
+  await touchSection(null, item_dcode, SECTION.RM, { user: by, edit: false, approved: ok, approvedBy: by, approvedAt: ok ? fields.approved_at ?? null : null });
   return { item_dcode: Number(item_dcode) };
 }
 
@@ -318,15 +317,14 @@ export async function deleteProductionRm({ item_dcode, user }) {
   const [row] = await dbQuery(
     `UPDATE ${TBL}
      SET rm_items = '[]'::jsonb,
+         audit = COALESCE(audit, '{}'::jsonb) - 'rm', rm_approved = false,
          is_deleted = (prime_process IS NULL AND finish_process IS NULL),
          deleted_by = CASE WHEN prime_process IS NULL AND finish_process IS NULL THEN $2 ELSE deleted_by END,
-         deleted_at = CASE WHEN prime_process IS NULL AND finish_process IS NULL THEN NOW() ELSE deleted_at END,
-         is_approved = CASE WHEN prime_process IS NULL AND finish_process IS NULL THEN false ELSE is_approved END,
-         approved_by = CASE WHEN prime_process IS NULL AND finish_process IS NULL THEN NULL ELSE approved_by END,
-         approved_at = CASE WHEN prime_process IS NULL AND finish_process IS NULL THEN NULL ELSE approved_at END
+         deleted_at = CASE WHEN prime_process IS NULL AND finish_process IS NULL THEN NOW() ELSE deleted_at END
      WHERE item_dcode = $1 AND is_deleted = false AND ${HAS_RM} RETURNING item_dcode`,
     [Number(item_dcode), user ?? null]
   );
   if (!row) throw httpError(404, "RM mapping not found.");
+  await syncOuterApproval(null, item_dcode, user ?? null);
   return { item_dcode: Number(item_dcode) };
 }

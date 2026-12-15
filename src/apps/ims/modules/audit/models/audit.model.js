@@ -4,7 +4,7 @@ import { BOX_TX_TYPES } from "../../../lib/constants/boxTransactionTypes.js";
 import { sqlBoxInHand } from "../../box/utils/inventory/boxInventorySql.js";
 import { logBoxTransaction, singlePackingFromRows } from "../../box/utils/transactions/logBoxTransaction.js";
 import { fetchBoxSnapshotForLocation, fetchBoxDetailsByUids, flattenScansFromLocations, mergeScannedBoxes, removeScannedBox, parseExpectedBoxes, parseScannedBoxes, compareLocationBoxSets, resolveLocationStatusAfterScan, isLocationClosed, isLocationPending, resolveBoxAccName, resolveAuditBoxAccName, pickAuditAccCode, enrichAuditBoxRows, buildAuditEnrichContext } from "../utils/snapshot/auditBoxSnapshot.js";
-import { createInventoryAuditList, INVENTORY_AUDIT_APP_IMS, assertAuditLocationIdsForAppType } from "../../../../core/lib/inventory-audit/auditList.js";
+import { createInventoryAuditList, INVENTORY_AUDIT_APP_IMS, assertAuditLocationIdsForAppType, resolveCompleteRemarks } from "../../../../core/lib/inventory-audit/auditList.js";
 
 const { findAudits, ASSIGNED_USERS_SUBQUERY, AUDIT_DEFAULT_SELECT_FIELDS, AUDIT_LOCATIONS_JSON } = createInventoryAuditList({ appType: INVENTORY_AUDIT_APP_IMS });
 
@@ -1069,7 +1069,7 @@ export const applyAuditComparisonAdjustment = async (
 export const completeAuditLocation = async (
   audit_id,
   location_id,
-  { client = null, result_rejected = false } = {}
+  { client = null, result_rejected = false, complete_remarks = null } = {}
 ) => {
   const run = client ? (sql, params) => client.query(sql, params) : (sql, params) => dbQuery(sql, params);
   const locRes = await run(
@@ -1095,11 +1095,14 @@ export const completeAuditLocation = async (
     };
   }
 
+  // Remark: optional when it all matches; required on a difference or a reject (shared rule).
+  const remarks = resolveCompleteRemarks({ comparison, resultRejected: result_rejected, remarks: complete_remarks });
+
   await run(
     `UPDATE ${T.AUDIT_LOCATIONS}
-     SET status = 'completed', result_rejected = $3
+     SET status = 'completed', result_rejected = $3, complete_remarks = $4
      WHERE audit_id = $1 AND location_id = $2 AND is_active = true`,
-    [audit_id, location_id, Boolean(result_rejected)]
+    [audit_id, location_id, Boolean(result_rejected), remarks]
   );
 
   await recordLocationScoreFromComparison(audit_id, locRow, comparison, { client, location_id });
@@ -1110,6 +1113,7 @@ export const completeAuditLocation = async (
     audit_status: auditStatus,
     comparison,
     result_rejected: Boolean(result_rejected),
+    complete_remarks: remarks,
     already_complete: false,
   };
 };

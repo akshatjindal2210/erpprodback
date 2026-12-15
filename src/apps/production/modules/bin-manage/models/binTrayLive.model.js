@@ -92,11 +92,18 @@ export function resolveLiveStamp(input = {}, type = null, registerDocno = null) 
 }
 
 /**
- * Tray stamp for picker run/next:
- * Prefer current PE so Output = same JC + run_proc, Input = same JC + next_proc.
- * (Parent / from-bin history stays on PE inbin/outbin + tx log.)
+ * Tray stamp for picker run/next.
+ * - assign / production / relieve → ref = current PE docno
+ * - transfer → entrytype stays "transfer"; ref = parent PE on from-bin
+ *   (main production entry that first put qty on the tray). Physical type (OK) untouched.
+ *   Fallback: other.ref → current PE if from-bin has no parent yet.
  */
 export function peStamp(entrytype, bin, pe, other = null) {
+  const kind = String(entrytype || "").trim().toLowerCase();
+  if (kind === "transfer") {
+    const parent = String(bin?.ref || "").trim() || String(other?.ref || "").trim() || (Number(pe) > 0 ? String(Number(pe)) : null);
+    return { entrytype: "transfer", ref: parent };
+  }
   if (Number(pe) > 0) {
     return { entrytype, ref: String(Number(pe)) };
   }
@@ -141,32 +148,78 @@ export async function loadBinByCode(code, { forUpdate = false, client = null } =
   return row || null;
 }
 
-/** Append-only event log — never edited/deleted. */
+/* ─── Bin entries ───────────────────────────────────────────────────────────
+ * setBinLive notes how much came in (aqty) / went out (mqty) of each bin in the current transaction.
+ * insertBinTxLog then stores one log row per changed bin, with the event's type / ref / JC.
+ * Only the entries are stored (no balance).
+ * NOW() is fixed inside a PostgreSQL transaction, so entries left by another (failed) transaction
+ * on the same pooled connection are never mixed in.
+ */
+const pendingEntries = new WeakMap(); // client → [{ txAt, bindocno, bincode, aqty, mqty }]
+
+const toNum = (v) => Number(v) || 0;
+
+/** Remember one bin change; several changes to the same bin in one transaction add up. */
+function rememberBinEntry(client, entry) {
+  const entries = (pendingEntries.get(client) || []).filter((e) => e.txAt === entry.txAt);
+  const same = entries.find((e) => e.bindocno === entry.bindocno);
+  if (same) {
+    same.aqty += entry.aqty;
+    same.mqty += entry.mqty;
+  } else {
+    entries.push(entry);
+  }
+  pendingEntries.set(client, entries);
+}
+
+/** Take (and clear) the bin entries of the current transaction. */
+async function takeBinEntries(client) {
+  const entries = pendingEntries.get(client);
+  if (!entries?.length) return [];
+  pendingEntries.delete(client);
+  const { rows } = await client.query("SELECT NOW()::text AS tx_at");
+  return entries.filter((e) => e.txAt === rows[0].tx_at);
+}
+
+/**
+ * Append-only log — never edited/deleted.
+ * Bins changed in this transaction → one row per bin with its aqty (in) / mqty (out).
+ * No bin change (e.g. delete of a register row) → one event row, as before.
+ */
 export async function insertBinTxLog(client, row = {}) {
   const q = client?.query ? client.query.bind(client) : dbQuery;
   const type = String(row.type || "assign").toLowerCase();
   const source = LOG_SOURCES.has(String(row.source || "").toLowerCase())
     ? String(row.source).toLowerCase()
     : "bin_manage";
-  const qtyRaw = row.qty;
-  const qty = qtyRaw != null && Number.isFinite(Number(qtyRaw)) ? Number(qtyRaw) : null;
   const sourceref = row.sourceref ?? row.source_ref;
+  const event = [
+    LOG_TYPES.has(type) ? type : "assign",
+    source,
+    sourceref != null && Number(sourceref) > 0 ? Number(sourceref) : null,
+    row.pjobcardno || null,
+    row.startcode || row.start_code || row._startCode || null,
+    row.endcode || row.end_code || row._endCode || null,
+    row.note || null,
+    row.actor || row.userc || null,
+  ];
+  const entries = client?.query ? await takeBinEntries(client) : [];
+  const rowsToInsert = entries.length ? entries : [null]; // null = event row without a bin entry
+  const values = [];
+  const tuples = rowsToInsert.map((e) => {
+    const params = [...event, e?.bindocno ?? null, e?.bincode ?? null, e?.aqty ?? null, e?.mqty ?? null];
+    const placeholders = params.map((_, k) => "$" + (values.length + k + 1));
+    values.push(...params);
+    return `(${placeholders.join(", ")}, NOW())`;
+  });
   const { rows } = await q(
-    `INSERT INTO ${T.BIN_TX_LOG} (
-       type, source, sourceref, pjobcardno, startcode, endcode, qty, note, userc, datec
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW())
-     RETURNING docno, type, source, sourceref, pjobcardno, startcode, endcode, qty, note, userc, datec`,
-    [
-      LOG_TYPES.has(type) ? type : "assign",
-      source,
-      sourceref != null && Number(sourceref) > 0 ? Number(sourceref) : null,
-      row.pjobcardno || null,
-      row.startcode || row.start_code || row._startCode || null,
-      row.endcode || row.end_code || row._endCode || null,
-      qty,
-      row.note || null,
-      row.actor || row.userc || null,
-    ]
+    `INSERT INTO ${T.BIN_TRANSACTION_LOG} (
+       type, source, sourceref, pjobcardno, startcode, endcode, note, userc,
+       bindocno, bincode, aqty, mqty, datec
+     ) VALUES ${tuples.join(", ")}
+     RETURNING docno, type, source, sourceref, pjobcardno, startcode, endcode, note, userc, datec,
+               bindocno, bincode, aqty, mqty`,
+    values
   );
   return rows[0] || null;
 }
@@ -209,6 +262,12 @@ export async function setBinLive(
   }
 ) {
   const q = client.query.bind(client);
+  // Values before this change → this bin's entry = after − before (in / out).
+  const { rows: beforeRows } = await q(`SELECT code, COALESCE(aqty, 0) AS aqty, COALESCE(mqty, 0) AS mqty, NOW()::text AS tx_at FROM ${TM} WHERE id = $1`, [id]);
+  const before = beforeRows[0] || { aqty: 0, mqty: 0 };
+  const noteEntry = (aqty, mqty) =>
+    rememberBinEntry(client, { txAt: before.tx_at, bindocno: Number(id), bincode: before.code || null, aqty, mqty });
+
   if (clear) {
     await q(
       `UPDATE ${TM}
@@ -217,6 +276,8 @@ export async function setBinLive(
        WHERE id = $1`,
       [id, actor]
     );
+    // Wipe: any stock still on the bin goes out.
+    noteEntry(0, Math.max(0, toNum(before.aqty) - toNum(before.mqty)));
     return { bal: 0, cleared: true };
   }
 
@@ -276,6 +337,7 @@ export async function setBinLive(
   );
   const row = rows[0] || {};
   const bal = Math.max(0, (Number(row.aqty) || 0) - (Number(row.mqty) || 0));
+  noteEntry(toNum(row.aqty) - toNum(before.aqty), toNum(row.mqty) - toNum(before.mqty));
 
   // Relieve only: when live hits 0, wipe stamp so bin is free again.
   if (clearOnZero && qtyTouched && bal <= 0) {
@@ -344,7 +406,7 @@ export const POOL_FILTERS = new Set(["all", "vacant", "occupied"]);
  */
 export const LIVE_PE_JOINS = `
      LEFT JOIN LATERAL (
-       SELECT pe.rproc, pe.nproc
+       SELECT pe.rproc, pe.nproc, pe.rstage
        FROM ${T.ENTRY} pe
        WHERE NULLIF(TRIM(COALESCE(t.pjobcardno, '')), '') IS NOT NULL
          AND (
@@ -363,7 +425,7 @@ export const LIVE_PE_JOINS = `
      LEFT JOIN ${E.PROCESS_MASTER} np ON np.proccode = e.nproc`;
 
 export const LIVE_PE_SELECT = `e.rproc AS run_proc, rp.procname AS run_proc_name,
-            e.nproc AS next_proc, np.procname AS next_proc_name`;
+            e.nproc AS next_proc, np.procname AS next_proc_name, e.rstage AS run_stage`;
 
 export function mapTrayPoolRow(r) {
   const aqty = Number(r.aqty) || 0;
@@ -466,15 +528,17 @@ export async function withJcQtyKg(rows = []) {
   });
 }
 
-/** PE join fields on register row (run / next process names). */
+/** PE join fields on register row (run / next process names; run stage when the PE has one). */
 export function peJoinFields(r = {}) {
   const run = Number(r.run_proc);
   const next = Number(r.next_proc);
+  const runStage = Number(r.run_stage);
   return {
     run_proc: run > 0 ? run : null,
     run_proc_name: r.run_proc_name ? String(r.run_proc_name).trim() : null,
     next_proc: next > 0 ? next : null,
     next_proc_name: r.next_proc_name ? String(r.next_proc_name).trim() : null,
+    run_stage: runStage > 0 ? runStage : null,
   };
 }
 

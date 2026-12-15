@@ -580,7 +580,7 @@ export async function checkPrimeAndFinish(primeDcode, itemDcodes = []) {
   const items = [...new Set(itemDcodes.map(Number))];
 
   const rows = await dbQuery(
-    `SELECT item_dcode, prime_process, finish_process, is_approved
+    `SELECT item_dcode, prime_process, finish_process, prime_approved, finish_approved
      FROM ${E.ITEM_PROCESS}
      WHERE is_deleted = false AND item_dcode = ANY($1::int[])`,
     [[prime, ...items]]
@@ -594,7 +594,7 @@ export async function checkPrimeAndFinish(primeDcode, itemDcodes = []) {
   if (!primeRow?.prime_process) {
     return `Prime Process not saved for ${codeOf(prime)}. Save it in Engineering → Prime Process Master.`;
   }
-  if (!primeRow.is_approved) {
+  if (!primeRow.prime_approved) {
     return `Prime Process of ${codeOf(prime)} is pending approval. Approve it in Engineering → Prime Process Master.`;
   }
 
@@ -614,7 +614,7 @@ export async function checkPrimeAndFinish(primeDcode, itemDcodes = []) {
     return `Finish Process not saved for ${notSaved.map(codeOf).join(", ")}. Save it in Engineering → Finish Process Master.`;
   }
 
-  const notApproved = items.filter((d) => !byItem.get(d)?.is_approved);
+  const notApproved = items.filter((d) => !byItem.get(d)?.finish_approved);
   if (notApproved.length) {
     return `Finish Process pending approval for ${notApproved.map(codeOf).join(", ")}. Approve it in Engineering → Finish Process Master.`;
   }

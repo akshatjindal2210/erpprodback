@@ -6,9 +6,6 @@ const ERP = config.hrmsErpApi;
 const IMS_URL = ERP.url;
 // Hikvision endpoint for machine APIs like add/list.
 const HIK_URL = ERP.hikconnectUrl;
-const HIK_USER_SEARCH = { searchID: "1", maxResults: 500 };
-const MACHINE_CACHE_MS = 2 * 60 * 1000;
-let machineCodesCache = { at: 0, codes: null, pull: null };
 
 async function postJson(url, requestedData, filter = null) {
   const controller = new AbortController();
@@ -247,17 +244,6 @@ function buildEmpGetFilter({ emp_code, emp_dcode } = {}) {
   const dcode = emp_dcode;
   return dcode != null && String(dcode).trim() !== "" ? eqNumber("EmpDcode", dcode) : null;
 }
-function collectUserInfoCodes(payload, into) {
-  const search = payload?.UserInfoSearch ?? payload?.data?.UserInfoSearch;
-  if (!search) return;
-  const users = search.UserInfo;
-  const list = Array.isArray(users) ? users : users ? [users] : [];
-  for (const u of list) {
-    const code = String(u?.employeeNo ?? u?.employeeNoString ?? "").trim().toUpperCase();
-    if (code) into.add(code);
-  }
-}
-
 export function mapEmployeeRecord(r) {
   const empIn = r.empintime;
   const empOut = r.empouttime;
@@ -311,65 +297,4 @@ export function sortEmployeesLocal(rows, sortBy = "emp_code", order = "ASC") {
   };
   return [...rows].sort((a, b) => (pick(a) < pick(b) ? -1 : pick(a) > pick(b) ? 1 : 0) * mul);
 }
-
-export function attachMachineSync(rows, machineCodes) {
-  if (!machineCodes?.size) return rows.map((row) => ({ ...row, machine_sync_display: "" }));
-  const codes = machineCodes instanceof Set ? machineCodes : new Set(machineCodes);
-  return rows.map((row) => {
-    const code = String(row.emp_code ?? "").trim().toUpperCase();
-    return { ...row, machine_sync_display: code && codes.has(code) ? "Synced" : "" };
-  });
-}
-
-async function pullMachineEmployeeCodesFresh() {
-  // Reads employee codes from Hikvision user list for sync matching.
-  const codes = new Set();
-  const first = await hikvisionListUsers({ ...HIK_USER_SEARCH, searchResultPosition: 0 });
-  if (!first.ok || !first.json?.success) return codes;
-  collectUserInfoCodes(first.json, codes);
-  collectUserInfoCodes(first.json?.data, codes);
-  const search = first.json?.data?.UserInfoSearch ?? first.json?.UserInfoSearch;
-  const step = Number(search?.numOfMatches) || 30;
-  const total = Number(search?.totalMatches) || 0;
-  if (total > step) {
-    const positions = [];
-    for (let pos = step; pos < total; pos += step) positions.push(pos);
-    const pages = await Promise.all(
-      positions.map((pos) => hikvisionListUsers({ ...HIK_USER_SEARCH, searchResultPosition: pos }).then((r) => r.json))
-    );
-    for (const json of pages) {
-      if (json?.success) {
-        collectUserInfoCodes(json, codes);
-        collectUserInfoCodes(json?.data, codes);
-      }
-    }
-  }
-  return codes;
-}
-
-async function pullMachineEmployeeCodes({ refresh = false, cacheOnly = false } = {}) {
-  const now = Date.now();
-  if (!refresh && machineCodesCache.codes && now - machineCodesCache.at < MACHINE_CACHE_MS) return machineCodesCache.codes;
-  if (cacheOnly) return new Set();
-  if (!refresh && machineCodesCache.pull) return machineCodesCache.pull;
-  machineCodesCache.pull = pullMachineEmployeeCodesFresh()
-    .then((codes) => {
-      machineCodesCache = { at: Date.now(), codes, pull: null };
-      return codes;
-    })
-    .catch((err) => {
-      machineCodesCache.pull = null;
-      throw err;
-    });
-  return machineCodesCache.pull;
-}
-
-export async function fetchLiveMachineMatch(filters = {}, options = {}) {
-  // Employee master + Hikvision list match by employee code.
-  const [employees, machineCodes] = await Promise.all([
-    fetchEmpMaster(filters),
-    pullMachineEmployeeCodes({ refresh: options.refreshMachine === true, cacheOnly: options.cacheOnly === true }),
-  ]);
-  const masterCodes = new Set(employees.map((row) => String(row.emp_code ?? "").trim().toUpperCase()).filter(Boolean));
-  return { employees, matched: new Set([...machineCodes].filter((code) => masterCodes.has(code))) };
-}
+

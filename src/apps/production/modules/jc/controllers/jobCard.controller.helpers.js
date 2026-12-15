@@ -8,6 +8,7 @@ import { calcJobCardProductionTime } from "../jobCardProductionTime.js";
 import { JOB_CARD_STATUSES, findAllJobCards, findPrimeProcess, loadQtyItemsByShortageIds } from "../models/jobCard.model.js";
 import { loadProcessPlanMapsByJobCards } from "../../plan/models/plan.model.js";
 import { statusMapFromPicks, stripPlanStatuses } from "../processPlanStatus.js";
+import { findErpRunningJobCards } from "../jobCardErp.js";
 import { attachRmRequiredAvailable, attachRmWireFromPrimeProcess, isProductionScopeRow } from "../../shortage/utils/primeItemShortage.js";
 import { attachMachineLiveLoad } from "../services/machineLiveLoad.service.js";
 import { SHORTAGE_STATUS } from "../../../../ims/modules/shortage/shortageStatus.js";
@@ -33,6 +34,22 @@ export const idList = (ids) => ids.map((id) => `#${id}`).join(", ");
 
 export function isSuperAdminUser(req) {
   return String(req.user?.type || "").toLowerCase().trim() === "super_admin";
+}
+
+/**
+ * New job card: when ERP already has a Running job card for this item, only admin / super admin may create another.
+ * This card's own number (already synced to ERP) does not count.
+ */
+export async function assertNoErpRunningJobCard(req, card) {
+  const type = String(req.user?.type || "").toLowerCase().trim();
+  if (type === "super_admin" || type === "admin") return;
+  const own = String(card?.pjobcardno || "").trim().toUpperCase();
+  const running = (await findErpRunningJobCards(card?.itemdcode))
+    .map((r) => String(r?.PJobCardNo ?? r?.pjobcardno ?? r?.jobcardno ?? "").trim())
+    .filter((no) => no && no.toUpperCase() !== own);
+  if (running.length) {
+    throw httpError(409, `Job card already open in ERP (${running.join(", ")}).`);
+  }
 }
 
 /**
@@ -498,8 +515,9 @@ export async function prepareJobCardUpdate(req, existing) {
     } else if (statusOverrides.size) {
       softOpsChange = true;
       processDiffs = [...statusOverrides.entries()].map(([key, st]) => {
-        const [process_id, machine_id] = String(key).split(":");
-        return { process_id: Number(process_id), machine_id: Number(machine_id) || null, status: st };
+        const [stagePart, procMac] = String(key).includes("|") ? String(key).split("|") : [null, String(key)];
+        const [process_id, machine_id] = procMac.split(":");
+        return { stage_no: Number(stagePart) || null, process_id: Number(process_id), machine_id: Number(machine_id) || null, status: st };
       });
     }
 

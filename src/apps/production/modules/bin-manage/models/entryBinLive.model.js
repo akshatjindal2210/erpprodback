@@ -4,8 +4,8 @@
 import dbQuery, { withTransaction } from "../../../../../config/db/db.js";
 import { PRODUCTION_TABLES as T } from "../../../../../config/db/dbTables.js";
 import { listLinkedSetupBins } from "./binRegister.model.js";
-import { TM, TYPES, binId, binCode, jcKey, liveBal, loadBinById, loadBinByCode, setBinLive, trayIsCleared, insertBinTxLog, peStamp, BIN_LIVE_QTY, BIN_OCCUPIED, BIN_VACANT, CODE_NATURAL_ORDER, cmpBinCode, LIVE_PE_JOINS,
-  LIVE_PE_SELECT, peJoinFields, withJcQtyKg, itemGweightForJc, binQtyKg, httpError, trayQtyFromRow, jcNorm, ACTIVE_BIN,
+import { TM, TYPES, binId, binCode, jcKey, liveBal, loadBinById, loadBinByCode, setBinLive, trayIsCleared, insertBinTxLog, peStamp, BIN_LIVE_QTY, BIN_OCCUPIED, BIN_VACANT, cmpBinCode, LIVE_PE_JOINS,
+  LIVE_PE_SELECT, peJoinFields, binQtyKg, httpError, trayQtyFromRow, jcNorm, ACTIVE_BIN,
 } from "./binTrayLive.model.js";
 
 
@@ -14,16 +14,23 @@ import { TM, TYPES, binId, binCode, jcKey, liveBal, loadBinById, loadBinByCode, 
  * - Output → Free, or same JC + same run_proc.
  * - Input  → same JC + stock + next_proc = current run_proc.
  */
-export function assertTrayEligibleForPe(tray, { jc = null, role = "output", run_proc = null } = {}) {
+/**
+ * `run_stage` = current stage; `prev_stage` = stage of the route step before it (input bins come from there).
+ * A process may repeat in another stage: when the bin and the run both know the stage, it must match too.
+ */
+export function assertTrayEligibleForPe(tray, { jc = null, role = "output", run_proc = null, run_stage = null, prev_stage = null } = {}) {
   const wantJc = jcKey(jc);
   const wantRole = String(role || "output").toLowerCase() === "input" ? "input" : "output";
   const run = Number(run_proc);
+  const runStage = Number(run_stage) > 0 ? Number(run_stage) : null;
+  const prevStage = Number(prev_stage) > 0 ? Number(prev_stage) : null;
   const code = String(tray?.code || "").trim() || "Bin";
   const trayJc = jcKey(tray?.pjobcardno);
   const qty = trayQtyFromRow(tray);
   const pe = peJoinFields(tray);
   const trayRun = pe.run_proc;
   const trayNext = pe.next_proc;
+  const trayRunStage = pe.run_stage;
 
   if (wantJc && trayJc && jcNorm(trayJc) !== jcNorm(wantJc)) {
     throw httpError(409, `${code} is on JC ${trayJc} — not for ${wantJc}.`);
@@ -39,6 +46,9 @@ export function assertTrayEligibleForPe(tray, { jc = null, role = "output", run_
           409,
           `${code} stock is for next process ${trayNext}, not current run process ${run}. Pick the matching Input bin.`
         );
+      }
+      if (prevStage && trayRunStage && trayRunStage !== prevStage) {
+        throw httpError(409, `${code} stock is from Stage ${trayRunStage}; Stage ${runStage} takes stock from Stage ${prevStage}. Pick the matching Input bin.`);
       }
       return;
     }
@@ -58,6 +68,9 @@ export function assertTrayEligibleForPe(tray, { jc = null, role = "output", run_
         `${code} is stamped for run process ${trayRun}, not ${run}. Pick a matching Output bin or a free bin.`
       );
     }
+    if (trayRun === run && runStage && trayRunStage && trayRunStage !== runStage) {
+      throw httpError(409, `${code} is stamped for Stage ${trayRunStage}, not current Stage ${runStage}. Pick a matching Output bin or a free bin.`);
+    }
     return;
   }
   if (trayRun != null && trayRun > 0 && trayRun !== run) {
@@ -68,9 +81,9 @@ export function assertTrayEligibleForPe(tray, { jc = null, role = "output", run_
   }
 }
 
-function trayPassesPeFilter(tray, { jc = null, role = "output", run_proc = null } = {}) {
+function trayPassesPeFilter(tray, { jc = null, role = "output", run_proc = null, run_stage = null, prev_stage = null } = {}) {
   try {
-    assertTrayEligibleForPe(tray, { jc, role, run_proc });
+    assertTrayEligibleForPe(tray, { jc, role, run_proc, run_stage, prev_stage });
     return true;
   } catch {
     return false;
@@ -121,17 +134,55 @@ async function restoreMinusQty(c, { id, qty, jc, actor, pe = null, other = null 
 }
 
 /**
- * Undo aqty on an output tray for PE reverse/sync.
+ * Undo aqty on an output tray for PE reverse/sync/delete.
  * Takes only live balance (stock may already have moved to next process).
+ * When live hits 0, wipe stamp so Free dropdown works — only for this PE's stamp
+ * (or transfer outs that keep parent ref). Never wipe another PE's empty stamp.
  * Returns { bin, take } — take can be 0; caller still may update the entry.
  */
-async function reverseOutAqtyAvailable(c, { id, need, actor } = {}) {
+async function reverseOutAqtyAvailable(c, { id, need, actor, pe = null } = {}) {
   const qtyNeed = Math.max(0, Number(need) || 0);
   const bin = await loadBinById(id, { forUpdate: true, client: c });
   if (!bin) throw httpError(404, "Output bin not found.");
   const take = Math.min(liveBal(bin), qtyNeed);
-  if (take > 0) await setBinLive(c, { id, subAqty: take, actor });
+  const peKey = Number(pe) > 0 ? String(Number(pe)) : "";
+  const refKey = String(bin.ref || "").trim();
+  const et = String(bin.entrytype || "").trim().toLowerCase();
+  // Own stamp, or MID transfer out (ref often = parent PE).
+  const stampOurs = !refKey || (peKey && refKey === peKey) || et === "transfer";
+
+  if (take > 0) {
+    await setBinLive(c, { id, subAqty: take, actor, clearOnZero: stampOurs });
+    return { bin, take };
+  }
+  // Stock already gone — clear leftover JC / entrytype / ref so bin is Free again.
+  if (stampOurs && !(liveBal(bin) > 0) && (jcKey(bin.pjobcardno) || bin.entrytype || bin.ref)) {
+    await setBinLive(c, { id, actor, clear: true });
+  }
   return { bin, take };
+}
+
+/** After PE reverse/delete: wipe empty trays still stamped with this PE docno. */
+async function clearEmptyTraysForPe(c, pe, actor) {
+  const id = Number(pe);
+  if (!(id > 0)) return;
+  const q = c?.query ? (sql, params) => c.query(sql, params).then((r) => r.rows) : (sql, params) => dbQuery(sql, params);
+  const rows = await q(
+    `SELECT t.id
+     FROM ${TM} t
+     WHERE ${ACTIVE_BIN}
+       AND TRIM(COALESCE(t.ref, '')) = $1::text
+       AND ${BIN_LIVE_QTY} = 0
+       AND (
+         NULLIF(TRIM(COALESCE(t.pjobcardno, '')), '') IS NOT NULL
+         OR NULLIF(TRIM(COALESCE(t.entrytype, '')), '') IS NOT NULL
+         OR NULLIF(TRIM(COALESCE(t.ref, '')), '') IS NOT NULL
+       )`,
+    [String(id)]
+  );
+  for (const r of rows || []) {
+    if (Number(r.id) > 0) await setBinLive(c, { id: Number(r.id), actor, clear: true });
+  }
 }
 
 /** Tray row + run/next from first PE ref (picker + scan). */
@@ -175,6 +226,8 @@ export async function listEntryBinOptions({
   machine = null,
   role = "output",
   run_proc = null,
+  run_stage = null,
+  prev_stage = null,
   search = null,
   limit = 80,
 } = {}) {
@@ -184,7 +237,8 @@ export async function listEntryBinOptions({
   const safeLimit = Math.min(200, Math.max(1, Number(limit) || 80));
   const q = String(search || "").trim();
   const byId = new Map();
-  const gweight = await itemGweightForJc(jc);
+  // Skip IMS map on picker path — FE already has form.gweight for chip kg labels.
+  const gweight = null;
 
   const push = (row, group) => {
     const id = Number(row?.id);
@@ -224,41 +278,32 @@ export async function listEntryBinOptions({
   };
 
   const runProc = Number(run_proc) > 0 ? Number(run_proc) : null;
-  const peFilter = { role: want, run_proc: runProc, jc };
+  const peFilter = { role: want, run_proc: runProc, run_stage, prev_stage, jc };
+  // Picker: cheap code order in SQL; final sort uses cmpBinCode (numeric) in JS.
+  const pickOrder = `t.code ASC NULLS LAST, t.id ASC`;
 
+  const tasks = [];
   if (jc) {
-    const same = await dbQuery(
-      `SELECT t.id, t.code, t.pjobcardno, t.aqty, t.mqty, t.locid,
-              ${BIN_LIVE_QTY} AS qty,
-              (${BIN_OCCUPIED}) AS occupied,
-              ${LIVE_PE_SELECT}
-       FROM ${TM} t
-       ${LIVE_PE_JOINS}
-       WHERE ${ACTIVE_BIN} AND t.pjobcardno = $1
-       ORDER BY ${BIN_LIVE_QTY} DESC, ${CODE_NATURAL_ORDER}
-       LIMIT $2`,
-      [jc, safeLimit]
+    tasks.push(
+      dbQuery(
+        `SELECT t.id, t.code, t.pjobcardno, t.aqty, t.mqty, t.locid,
+                ${BIN_LIVE_QTY} AS qty,
+                (${BIN_OCCUPIED}) AS occupied,
+                ${LIVE_PE_SELECT}
+         FROM ${TM} t
+         ${LIVE_PE_JOINS}
+         WHERE ${ACTIVE_BIN} AND t.pjobcardno = $1
+         ORDER BY ${BIN_LIVE_QTY} DESC, ${pickOrder}
+         LIMIT $2`,
+        [jc, safeLimit]
+      ).then((same) => ({ kind: "same", same }))
     );
-    for (const r of same || []) {
-      const live = Number(r.qty) || 0;
-      // Input: need stock + next_proc. Output: same JC + run_proc (free added below).
-      if (want === "input" && !(live > 0)) continue;
-      if (!trayPassesPeFilter({ ...r, qty: live, ...peJoinFields(r) }, peFilter)) continue;
-      push(r, "same_jc");
-    }
-
-    const linked = await listLinkedSetupBins({ pjobcardno: jc, machine: mac });
-    const pushLinked = (b) => {
-      if (!b?.id) return;
-      if (!trayPassesPeFilter({ ...b, qty: trayQtyFromRow(b), ...peJoinFields(b) }, peFilter)) return;
-      push(b, mac ? "machine" : "same_jc");
-    };
-    for (const b of linked.ends || []) pushLinked(b);
-    for (const b of linked.starts || []) pushLinked(b);
-    for (const p of linked.pairs || []) {
-      if (p.start) pushLinked(p.start);
-      if (p.end) pushLinked(p.end);
-    }
+    tasks.push(
+      listLinkedSetupBins({ pjobcardno: jc, machine: mac }).then((linked) => ({
+        kind: "linked",
+        linked,
+      }))
+    );
   }
 
   if (want === "output" || !jc) {
@@ -270,35 +315,67 @@ export async function listEntryBinOptions({
       vals.push(`%${q}%`);
       i++;
     }
-    const free = await dbQuery(
-      `SELECT t.id, t.code, t.pjobcardno, t.aqty, t.mqty, t.locid,
-              ${BIN_LIVE_QTY} AS qty, false AS occupied
-       FROM ${TM} t
-       WHERE ${where.join(" AND ")}
-       ORDER BY ${CODE_NATURAL_ORDER}
-       LIMIT $${i}`,
-      [...vals, safeLimit]
+    tasks.push(
+      dbQuery(
+        `SELECT t.id, t.code, t.pjobcardno, t.aqty, t.mqty, t.locid,
+                ${BIN_LIVE_QTY} AS qty, false AS occupied
+         FROM ${TM} t
+         WHERE ${where.join(" AND ")}
+         ORDER BY ${pickOrder}
+         LIMIT $${i}`,
+        [...vals, safeLimit]
+      ).then((free) => ({ kind: "free", free }))
     );
-    for (const r of free || []) push(r, "free");
   } else if (q) {
-    const found = await dbQuery(
-      `SELECT t.id, t.code, t.pjobcardno, t.aqty, t.mqty, t.locid,
-              ${BIN_LIVE_QTY} AS qty,
-              (${BIN_OCCUPIED}) AS occupied,
-              ${LIVE_PE_SELECT}
-       FROM ${TM} t
-       ${LIVE_PE_JOINS}
-       WHERE ${ACTIVE_BIN}
-         AND (t.code ILIKE $1 OR t.pjobcardno ILIKE $1 OR t.id::text ILIKE $1)
-       ORDER BY ${CODE_NATURAL_ORDER}
-       LIMIT $2`,
-      [`%${q}%`, safeLimit]
+    tasks.push(
+      dbQuery(
+        `SELECT t.id, t.code, t.pjobcardno, t.aqty, t.mqty, t.locid,
+                ${BIN_LIVE_QTY} AS qty,
+                (${BIN_OCCUPIED}) AS occupied,
+                ${LIVE_PE_SELECT}
+         FROM ${TM} t
+         ${LIVE_PE_JOINS}
+         WHERE ${ACTIVE_BIN}
+           AND (t.code ILIKE $1 OR t.pjobcardno ILIKE $1 OR t.id::text ILIKE $1)
+         ORDER BY ${pickOrder}
+         LIMIT $2`,
+        [`%${q}%`, safeLimit]
+      ).then((found) => ({ kind: "search", found }))
     );
-    for (const r of found || []) {
-      const live = Number(r.qty) || 0;
-      const group = jc && jcKey(r.pjobcardno) === jc ? "same_jc" : live > 0 ? "same_jc" : "free";
-      if (group !== "free" && !trayPassesPeFilter({ ...r, qty: live, ...peJoinFields(r) }, peFilter)) continue;
-      push(r, group);
+  }
+
+  const parts = await Promise.all(tasks);
+  for (const part of parts) {
+    if (part.kind === "same") {
+      for (const r of part.same || []) {
+        const live = Number(r.qty) || 0;
+        // Input: need stock + next_proc. Output: same JC + run_proc (free added below).
+        if (want === "input" && !(live > 0)) continue;
+        if (!trayPassesPeFilter({ ...r, qty: live, ...peJoinFields(r) }, peFilter)) continue;
+        push(r, "same_jc");
+      }
+    } else if (part.kind === "linked") {
+      const linked = part.linked || {};
+      const pushLinked = (b) => {
+        if (!b?.id) return;
+        if (!trayPassesPeFilter({ ...b, qty: trayQtyFromRow(b), ...peJoinFields(b) }, peFilter)) return;
+        push(b, mac ? "machine" : "same_jc");
+      };
+      for (const b of linked.ends || []) pushLinked(b);
+      for (const b of linked.starts || []) pushLinked(b);
+      for (const p of linked.pairs || []) {
+        if (p.start) pushLinked(p.start);
+        if (p.end) pushLinked(p.end);
+      }
+    } else if (part.kind === "free") {
+      for (const r of part.free || []) push(r, "free");
+    } else if (part.kind === "search") {
+      for (const r of part.found || []) {
+        const live = Number(r.qty) || 0;
+        const group = jc && jcKey(r.pjobcardno) === jc ? "same_jc" : live > 0 ? "same_jc" : "free";
+        if (group !== "free" && !trayPassesPeFilter({ ...r, qty: live, ...peJoinFields(r) }, peFilter)) continue;
+        push(r, group);
+      }
     }
   }
 
@@ -351,17 +428,12 @@ async function resolveEntryBinPair(p, client) {
   return null;
 }
 
-/** PE qty/bin impact → append-only tx log only. */
+/** PE qty/bin impact → append-only tx log only.
+ * Ref / bins / apply|reverse live in sourceref, startcode/endcode, signed aqty/mqty.
+ * `note` is plain remark only (no PE#|action=|in=|out= encoding). */
 async function insertPeLedger(client, row = {}) {
   const pe = Number(row.bindocno) > 0 ? Number(row.bindocno) : null;
-  const action = String(row.action || "apply").trim().toLowerCase() || "apply";
-  const qty = Math.max(0, Number(row.qty) || 0);
-  const noteParts = [
-    pe ? `PE#${pe}` : "PE",
-    `action=${action}`,
-    row._startCode ? `in=${row._startCode}` : null,
-    row._endCode ? `out=${row._endCode}` : null,
-  ].filter(Boolean);
+  const remark = String(row.note ?? row.remark ?? "").trim() || null;
   return insertBinTxLog(client, {
     type: row.type,
     source: "production_entry",
@@ -369,8 +441,7 @@ async function insertPeLedger(client, row = {}) {
     pjobcardno: row.pjobcardno || null,
     startcode: row._startCode || null,
     endcode: row._endCode || null,
-    qty,
-    note: noteParts.join("|"),
+    note: remark,
     actor: row.actor || null,
   });
 }
@@ -385,7 +456,7 @@ async function pairsFromPeRegister(client, pe) {
   const q = client?.query ? (sql, params) => client.query(sql, params).then((r) => r.rows) : (sql, params) => dbQuery(sql, params);
   const rows = await q(
     `SELECT type, inbin, outbin, qty, note
-     FROM ${T.BIN_TX}
+     FROM ${T.BIN_TRANSACTION}
      WHERE bindocno = $1
      ORDER BY docno ASC`,
     [id]
@@ -420,7 +491,7 @@ async function pairsFromPeRegister(client, pe) {
 /**
  * Undo Production Entry live tray effect from stored inbin/outbin (id:qty).
  * assign → minus out · relieve → add back in · transfer → out→in.
- * Appends reverse rows to prod_bin_tx_log only (never the editable register).
+ * Appends reverse rows to prod_bin_transaction_log only (never the editable register).
  */
 export async function reverseProdEntryLiveBins(entry = {}, { actor = null, client = null, writeLedger = true } = {}) {
   const run = async (c) => {
@@ -432,7 +503,11 @@ export async function reverseProdEntryLiveBins(entry = {}, { actor = null, clien
       inPairs = rebuilt.ins;
       outPairs = rebuilt.outs;
     }
-    if (!inPairs.length && !outPairs.length) return null;
+    if (!inPairs.length && !outPairs.length) {
+      // Still wipe empty trays stamped with this PE (orphan JC after delete).
+      await clearEmptyTraysForPe(c, pe, actor);
+      return null;
+    }
 
     const jc = jcKey(entry.pjobcardno ?? entry.jc);
     const mac = Number(entry.machine) > 0 ? Number(entry.machine) : null;
@@ -448,11 +523,13 @@ export async function reverseProdEntryLiveBins(entry = {}, { actor = null, clien
       if (row) outs.push(row);
     }
 
+    let result = null;
+
     if (!ins.length && outs.length) {
       // assign reverse = undo aqty add (only what's still on the tray)
       for (const p of outs) {
         if (!(p.qty > 0)) continue;
-        const { bin, take } = await reverseOutAqtyAvailable(c, { id: p.id, need: p.qty, actor });
+        const { bin, take } = await reverseOutAqtyAvailable(c, { id: p.id, need: p.qty, actor, pe });
         if (writeLedger && (take > 0 || p.qty > 0)) {
           await insertPeLedger(c, {
             type: "assign",
@@ -465,10 +542,8 @@ export async function reverseProdEntryLiveBins(entry = {}, { actor = null, clien
           });
         }
       }
-      return { mode: "assign", reversed: outs.length };
-    }
-
-    if (ins.length && !outs.length) {
+      result = { mode: "assign", reversed: outs.length };
+    } else if (ins.length && !outs.length) {
       // relieve reverse: restore stock that was minused out
       for (const p of ins) {
         if (!(p.qty > 0)) continue;
@@ -485,61 +560,65 @@ export async function reverseProdEntryLiveBins(entry = {}, { actor = null, clien
           });
         }
       }
-      return { mode: "relieve", reversed: ins.length };
-    }
-
-    // Match apply: 1→N / N→1 / equal pairs (stored inbin/outbin lists can differ in length).
-    /** @type {{ inId: number, outId: number, qty: number }[]} */
-    let pairs = [];
-    if (ins.length === 1 && outs.length >= 1) {
-      pairs = outs.map((o) => ({ inId: ins[0].id, outId: o.id, qty: Math.max(0, Number(o.qty) || 0) }));
-    } else if (outs.length === 1 && ins.length >= 1) {
-      pairs = ins.map((iRow) => ({
-        inId: iRow.id,
-        outId: outs[0].id,
-        qty: Math.max(0, Number(iRow.qty) || 0),
-      }));
-    } else if (ins.length === outs.length) {
-      pairs = ins.map((iRow, i) => ({
-        inId: iRow.id,
-        outId: outs[i].id,
-        qty: Math.max(0, Number(iRow.qty) || Number(outs[i].qty) || 0),
-      }));
+      result = { mode: "relieve", reversed: ins.length };
     } else {
-      throw httpError(400, "Cannot reverse MID bins: need 1→N, N→1, or equal Input/Output pairs.");
+      // Match apply: 1→N / N→1 / equal pairs (stored inbin/outbin lists can differ in length).
+      /** @type {{ inId: number, outId: number, qty: number }[]} */
+      let pairs = [];
+      if (ins.length === 1 && outs.length >= 1) {
+        pairs = outs.map((o) => ({ inId: ins[0].id, outId: o.id, qty: Math.max(0, Number(o.qty) || 0) }));
+      } else if (outs.length === 1 && ins.length >= 1) {
+        pairs = ins.map((iRow) => ({
+          inId: iRow.id,
+          outId: outs[0].id,
+          qty: Math.max(0, Number(iRow.qty) || 0),
+        }));
+      } else if (ins.length === outs.length) {
+        pairs = ins.map((iRow, i) => ({
+          inId: iRow.id,
+          outId: outs[i].id,
+          qty: Math.max(0, Number(iRow.qty) || Number(outs[i].qty) || 0),
+        }));
+      } else {
+        throw httpError(400, "Cannot reverse MID bins: need 1→N, N→1, or equal Input/Output pairs.");
+      }
+
+      let reversed = 0;
+      for (const p of pairs) {
+        if (!(p.qty > 0)) continue;
+        // transfer reverse: take what's still on out; restore that much to in (stock may have moved on)
+        const { bin: out, take } = await reverseOutAqtyAvailable(c, { id: p.outId, need: p.qty, actor, pe });
+        const inBin =
+          take > 0
+            ? await restoreMinusQty(c, {
+                id: p.inId,
+                qty: take,
+                jc,
+                actor,
+                pe,
+                other: out,
+              })
+            : await loadBinById(p.inId, { client: c });
+        if (writeLedger) {
+          await insertPeLedger(c, {
+            type: "transfer",
+            bindocno: pe,
+            pjobcardno: jc,
+            qty: p.qty,
+            actor,
+            action: "reverse",
+            _startCode: inBin?.code,
+            _endCode: out.code,
+          });
+        }
+        reversed += 1;
+      }
+      result = { mode: "transfer", reversed };
     }
 
-    let reversed = 0;
-    for (const p of pairs) {
-      if (!(p.qty > 0)) continue;
-      // transfer reverse: take what's still on out; restore that much to in (stock may have moved on)
-      const { bin: out, take } = await reverseOutAqtyAvailable(c, { id: p.outId, need: p.qty, actor });
-      const inBin =
-        take > 0
-          ? await restoreMinusQty(c, {
-              id: p.inId,
-              qty: take,
-              jc,
-              actor,
-              pe,
-              other: out,
-            })
-          : await loadBinById(p.inId, { client: c });
-      if (writeLedger) {
-        await insertPeLedger(c, {
-          type: "transfer",
-          bindocno: pe,
-          pjobcardno: jc,
-          qty: p.qty,
-          actor,
-          action: "reverse",
-          _startCode: inBin?.code,
-          _endCode: out.code,
-        });
-      }
-      reversed += 1;
-    }
-    return { mode: "transfer", reversed };
+    // PE delete/edit: empty trays still pointing at this PE → Free for dropdown.
+    await clearEmptyTraysForPe(c, pe, actor);
+    return result;
   };
 
   if (client) return run(client);
@@ -547,8 +626,8 @@ export async function reverseProdEntryLiveBins(entry = {}, { actor = null, clien
 }
 
 /**
- * Production Entry → live tray (aqty/mqty + stamp) + append-only prod_bin_tx_log.
- * Log rows use sourceref = PE docno and note action=apply|reverse (never overwrite).
+ * Production Entry → live tray (aqty/mqty + stamp) + append-only prod_bin_transaction_log.
+ * Log rows use sourceref = PE docno; apply|reverse is signed aqty/mqty (never overwrite).
  * Pass `client` to join an outer transaction (create/edit/delete).
  */
 export async function applyProdEntryLiveBins(flow = {}, { docno = null, actor = null, client = null, writeLedger = true } = {}) {
@@ -835,7 +914,7 @@ export async function syncProdEntryLiveBins({
         if (delta < 0) {
           const need = Math.abs(delta);
           // Stock may already have left this tray — reverse only what's still there.
-          const { bin: liveBin, take } = await reverseOutAqtyAvailable(c, { id, need, actor });
+          const { bin: liveBin, take } = await reverseOutAqtyAvailable(c, { id, need, actor, pe });
           live = liveBin;
           action = "reverse";
           qty = take > 0 ? take : need;
@@ -923,7 +1002,7 @@ export async function syncProdEntryLiveBins({
           } else {
             const need = Math.abs(delta);
             // Output stock often already moved to next process — reverse available only.
-            const { take } = await reverseOutAqtyAvailable(c, { id: outId, need, actor });
+            const { take } = await reverseOutAqtyAvailable(c, { id: outId, need, actor, pe });
             if (take > 0) {
               await restoreMinusQty(c, { id: inId, qty: take, jc, actor, pe, other: to });
             }
@@ -1011,7 +1090,7 @@ export async function syncProdEntryLiveBins({
 
 /**
  * Bins for an Entry view: prefer prod_entry.inbin/outbin (id:qty);
- * legacy fallback = old prod_bin_tx.bindocno rows.
+ * legacy fallback = old prod_bin_transaction.bindocno rows.
  */
 export async function listEntryBinLines(docno) {
   const id = Number(docno);
@@ -1060,7 +1139,7 @@ export async function listEntryBinLines(docno) {
   const { rows } = await dbQuery(
     `SELECT t.docno, t.type, t.inbin, t.outbin, t.qty, t.pjobcardno, t.note, t.datec,
             sb.code AS start_code, eb.code AS end_code
-     FROM ${T.BIN_TX} t
+     FROM ${T.BIN_TRANSACTION} t
      LEFT JOIN ${TM} sb ON sb.id = t.inbin
      LEFT JOIN ${TM} eb ON eb.id = t.outbin
      WHERE t.bindocno = $1

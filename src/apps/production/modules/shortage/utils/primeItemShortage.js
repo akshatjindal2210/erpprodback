@@ -536,6 +536,7 @@ function rmRequiredKg(row) {
  * List API fields (FE only displays):
  *   rm_required_kg  — (gweight × qty) + 10% when rm === true; else null
  *   rm_available_kg — issuable store KG for that RM; else null
+ *   rm_details      — [{ rm_item_code, rm_item_desc }] for the RM used; else []
  */
 export async function attachRmRequiredAvailable(rows = []) {
   if (!rows.length) return;
@@ -544,6 +545,7 @@ export async function attachRmRequiredAvailable(rows = []) {
     for (const row of rows) {
       row.rm_required_kg = row.rm === true ? rmRequiredKg(row) : null;
       row.rm_available_kg = null;
+      row.rm_details = [];
     }
 
     const active = rows.filter((r) => r.rm === true);
@@ -578,9 +580,14 @@ export async function attachRmRequiredAvailable(rows = []) {
     }
     if (!allIds.size) return;
 
-    const store = await storeQtyByRmItemDcodes([...allIds]);
+    // RM master failing must not hide RM Available — then code falls back to the dcode.
+    const [store, rmMap] = await Promise.all([storeQtyByRmItemDcodes([...allIds]), rmItemMap().catch(() => new Map())]);
     for (const row of active) {
       const ids = idsByRow.get(row) || [];
+      row.rm_details = ids.map((id) => {
+        const rm = rmMap.get(canonicalCode(id));
+        return { rm_item_code: rm?.item_code || String(id), rm_item_desc: rm?.item_desc || null };
+      });
       if (!ids.length || ids.some((id) => store[id] == null)) continue;
       row.rm_available_kg = +ids.reduce((sum, id) => sum + (Number(store[id]) || 0), 0).toFixed(3);
     }

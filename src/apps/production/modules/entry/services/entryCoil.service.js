@@ -4,12 +4,8 @@
  */
 import dbQuery from "../../../../../config/db/db.js";
 import { PRODUCTION_TABLES as T, RMSTORE_TABLES as R } from "../../../../../config/db/dbTables.js";
-import { findCoilByUid, findCoils, processConsumeCoils } from "../../../../rmstore/modules/coil/models/coil.model.js";
-import {
-  IPR_STAGE,
-  IPR_TYPE,
-  insertInProcessRequest,
-} from "../../../../rmstore/modules/in-process-request/models/inProcessRequest.model.js";
+import { findCoilByUid, findCoils, processConsumeCoils, resolveEffectiveShopFloorLockAssignment } from "../../../../rmstore/modules/coil/models/coil.model.js";
+import { IPR_STAGE, IPR_TYPE, insertInProcessRequest } from "../../../../rmstore/modules/in-process-request/models/inProcessRequest.model.js";
 import { parseCoilLines, serializeCoilLines } from "../models/entry.model.js";
 
 function httpErr(status, message) {
@@ -33,81 +29,136 @@ function isSuperAdmin(user) {
   return t === "super_admin";
 }
 
-/** Soft holds (consume=false). Consumed PE lines already cut RM qty. Legacy CSV (no qty) = full hold. */
-async function peSoftHoldByCoilUid(excludeDocno = null) {
-  const rows = await dbQuery(
-    `SELECT docno, coildocnos FROM ${T.ENTRY}
-     WHERE NULLIF(TRIM(COALESCE(coildocnos, '')), '') IS NOT NULL`
-  );
+function uidList(list) {
+  return [...new Set((list || []).map((u) => String(u || "").trim().toLowerCase()).filter(Boolean))];
+}
+
+function heatKey(uid, heat) {
+  const h = String(heat || "").trim().toLowerCase();
+  return h || `__uid:${String(uid || "").trim().toLowerCase()}`;
+}
+
+const HEAT_SQL = `COALESCE(NULLIF(TRIM(m.heat_no), ''), NULLIF(TRIM(m.coil_no), ''))`;
+const PE_JSON_ELEMS = `
+  CROSS JOIN LATERAL jsonb_array_elements(
+    CASE WHEN LEFT(TRIM(COALESCE(e.coildocnos, '')), 1) = '[' THEN e.coildocnos::jsonb ELSE '[]'::jsonb END
+  ) elem`;
+
+/** Soft holds (consume=false). Optional UIDs → only PE rows that mention them. */
+async function peSoftHoldByCoilUid(excludeDocno = null, coilUids = null) {
+  const want = uidList(coilUids);
+  if (coilUids != null && !want.length) return new Map();
+
+  const rows = want.length
+    ? await dbQuery(
+        `SELECT docno, coildocnos FROM ${T.ENTRY}
+         WHERE NULLIF(TRIM(COALESCE(coildocnos, '')), '') IS NOT NULL
+           AND coildocnos ILIKE ANY($1::text[])`,
+        [want.map((u) => `%${u.replace(/[%_]/g, "")}%`)]
+      )
+    : await dbQuery(
+        `SELECT docno, coildocnos FROM ${T.ENTRY}
+         WHERE NULLIF(TRIM(COALESCE(coildocnos, '')), '') IS NOT NULL`
+      );
+
   const map = new Map();
   const exclude = Number(excludeDocno) > 0 ? Number(excludeDocno) : null;
+  const wantSet = want.length ? new Set(want) : null;
   for (const r of rows || []) {
-    const docno = Number(r.docno);
-    if (exclude && docno === exclude) continue;
+    if (exclude && Number(r.docno) === exclude) continue;
     for (const line of parseCoilLines(r)) {
       if (line.consume) continue;
       const key = line.coil_no_uid.toLowerCase();
+      if (wantSet && !wantSet.has(key)) continue;
       const qty = Number(line.qty);
       if (!(qty > 0)) {
-        map.set(key, Infinity); // old CSV link — block reuse
+        map.set(key, Infinity); // legacy CSV — full block
         continue;
       }
       const prev = map.get(key) || 0;
-      if (prev === Infinity) continue;
-      map.set(key, prev + qty);
+      if (prev !== Infinity) map.set(key, prev + qty);
     }
   }
   return map;
 }
 
-function heatKey(uid, heat) {
-  const h = String(heat || "").trim().toLowerCase();
-  if (h) return h;
-  return `__uid:${String(uid || "").trim().toLowerCase()}`;
-}
-
 /**
- * Lots already stored on PE. Heat is read from the coil's MRN (not stored on PE).
- * Same heat keeps the smallest lot. next = max lot + 1 (or 1).
+ * Lots already on PE.
+ * - next = max lot + 1
+ * - same heat → min lot (heat from MRN)
+ * - no heat → lot keyed by `__uid:` (same as before)
  */
-async function savedLotsByHeat() {
-  const rows = await dbQuery(
-    `SELECT coildocnos FROM ${T.ENTRY}
-     WHERE NULLIF(TRIM(COALESCE(coildocnos, '')), '') IS NOT NULL
-       AND LEFT(TRIM(coildocnos), 1) = '['`
-  );
-  const lines = [];
-  let max = 0;
-  for (const r of rows || []) {
-    for (const line of parseCoilLines(r)) {
-      const lot = Number(line.lot);
-      if (!(lot > 0)) continue;
-      if (lot > max) max = lot;
-      lines.push(line);
-    }
-  }
+async function savedLotsByHeat(coilsOrHeats = null) {
   const byHeat = new Map();
-  if (!lines.length) return { byHeat, next: 1 };
+  const list = Array.isArray(coilsOrHeats) ? coilsOrHeats : [];
+  // Accept coil rows OR plain heat strings
+  const heats = [
+    ...new Set(
+      list
+        .map((x) => (x && typeof x === "object" ? x.heat_no : x))
+        .map((h) => String(h || "").trim().toLowerCase())
+        .filter(Boolean)
+    ),
+  ];
+  const noHeatUids = uidList(
+    list
+      .filter((x) => x && typeof x === "object" && !String(x.heat_no || "").trim())
+      .map((x) => x.coil_no_uid)
+  );
 
-  const uids = [...new Set(lines.map((l) => l.coil_no_uid.toLowerCase()))];
-  const heats = await dbQuery(
-    `SELECT LOWER(c.coil_no_uid) AS uid,
-            COALESCE(NULLIF(TRIM(m.heat_no), ''), NULLIF(TRIM(m.coil_no), '')) AS heat_no
-     FROM ${R.COIL_TABLE} c
-     LEFT JOIN ${R.MRN} m ON m.uid = c.mrn_uid
-     WHERE LOWER(c.coil_no_uid) = ANY($1::text[])`,
-    [uids]
+  const nextQ = dbQuery(
+    `SELECT COALESCE(MAX((elem->>'lot')::numeric), 0)::int AS max_lot
+     FROM ${T.ENTRY} e
+     ${PE_JSON_ELEMS}
+     WHERE LEFT(TRIM(COALESCE(e.coildocnos, '')), 1) = '['
+       AND (elem->>'lot') ~ '^[0-9]+(\\.[0-9]+)?$'`
   );
-  const heatByUid = new Map(
-    (heats || []).map((h) => [String(h.uid), h.heat_no ? String(h.heat_no).trim() : ""])
-  );
-  for (const line of lines) {
-    const key = heatKey(line.coil_no_uid, heatByUid.get(line.coil_no_uid.toLowerCase()));
-    const lot = Math.floor(Number(line.lot));
-    const prev = byHeat.get(key);
-    if (prev == null || lot < prev) byHeat.set(key, lot);
+
+  const heatQ = heats.length
+    ? dbQuery(
+        `SELECT LOWER(TRIM(${HEAT_SQL})) AS heat_no,
+                MIN((elem->>'lot')::numeric)::int AS lot
+         FROM ${T.ENTRY} e
+         ${PE_JSON_ELEMS}
+         JOIN ${R.COIL_TABLE} c ON LOWER(c.coil_no_uid) = LOWER(TRIM(elem->>'coil_no_uid'))
+         LEFT JOIN ${R.MRN} m ON m.uid = c.mrn_uid
+         WHERE LEFT(TRIM(COALESCE(e.coildocnos, '')), 1) = '['
+           AND (elem->>'lot') ~ '^[0-9]+(\\.[0-9]+)?$'
+           AND LOWER(TRIM(${HEAT_SQL})) = ANY($1::text[])
+         GROUP BY 1`,
+        [heats]
+      )
+    : Promise.resolve([]);
+
+  // No-heat coils: keep lot by uid (heatKey `__uid:…`)
+  const uidQ = noHeatUids.length
+    ? dbQuery(
+        `SELECT LOWER(TRIM(elem->>'coil_no_uid')) AS uid,
+                MIN((elem->>'lot')::numeric)::int AS lot
+         FROM ${T.ENTRY} e
+         ${PE_JSON_ELEMS}
+         WHERE LEFT(TRIM(COALESCE(e.coildocnos, '')), 1) = '['
+           AND (elem->>'lot') ~ '^[0-9]+(\\.[0-9]+)?$'
+           AND LOWER(TRIM(elem->>'coil_no_uid')) = ANY($1::text[])
+         GROUP BY 1`,
+        [noHeatUids]
+      )
+    : Promise.resolve([]);
+
+  const [nextRow, lotRows, uidRows] = await Promise.all([nextQ, heatQ, uidQ]);
+
+  for (const r of lotRows || []) {
+    const heat = String(r.heat_no || "").trim().toLowerCase();
+    const lot = Math.floor(Number(r.lot) || 0);
+    if (heat && lot > 0) byHeat.set(heat, lot);
   }
-  return { byHeat, next: max + 1 };
+  for (const r of uidRows || []) {
+    const uid = String(r.uid || "").trim().toLowerCase();
+    const lot = Math.floor(Number(r.lot) || 0);
+    if (uid && lot > 0) byHeat.set(`__uid:${uid}`, lot);
+  }
+  const max = Number(nextRow?.[0]?.max_lot) || 0;
+  return { byHeat, next: max > 0 ? max + 1 : 1 };
 }
 
 function lotForHeat(row, saved) {
@@ -120,21 +171,18 @@ function slimCoilRow(c, holdQty = 0, lot = null, { ignoreHold = false } = {}) {
   const live = Number(c?.qty);
   const status = String(c?.status || "").toLowerCase() || "out";
   const hold = ignoreHold ? 0 : holdQty === Infinity ? Infinity : Number(holdQty) || 0;
-  const available = !Number.isFinite(live)
-    ? null
-    : hold === Infinity
-      ? 0
-      : Math.max(0, live - hold);
+  const available = !Number.isFinite(live) ? null : hold === Infinity ? 0 : Math.max(0, live - hold);
+  const heat = c?.heat_no ? String(c.heat_no).trim() : null;
   return {
     coil_no_uid: uid,
     qty: Number.isFinite(live) ? live : null,
     available_qty: available,
     status,
-    heat_no: c?.heat_no ? String(c.heat_no).trim() : null,
+    heat_no: heat,
     label:
       status === "consumed"
-        ? `${uid}${c?.heat_no ? ` | ${String(c.heat_no).trim()}` : ""} | consumed`
-        : `${uid}${available != null ? ` · ${available}` : ""}${c?.heat_no ? ` · ${String(c.heat_no).trim()}` : ""}`,
+        ? `${uid}${heat ? ` | ${heat}` : ""} | consumed`
+        : `${uid}${available != null ? ` · ${available}` : ""}${heat ? ` · ${heat}` : ""}`,
     ...(Number(lot) > 0 ? { lot: Math.floor(Number(lot)) } : {}),
   };
 }
@@ -145,9 +193,70 @@ function assertShopFloorCoil(coil, uid, jc, { allowConsumed = false } = {}) {
   if (!(status === "out" && Number(coil.out_uid) > 0) && !(allowConsumed && status === "consumed")) {
     throw httpErr(400, `Coil ${uid} is not on shop floor.`);
   }
-  if (!sameJc(coil.pjobcardno, jc)) {
-    throw httpErr(400, `Coil ${uid} is issued for JC ${coil.pjobcardno}, not ${jc}.`);
+  // After reassign, lock is the balance / target JC — not store-out issue JC.
+  const effectiveJc = resolveEffectiveShopFloorLockAssignment(coil).pjobcardno || coil.pjobcardno;
+  if (!sameJc(effectiveJc, jc)) {
+    throw httpErr(400, `Coil ${uid} is issued for JC ${effectiveJc || coil.pjobcardno}, not ${jc}.`);
   }
+}
+
+/** Strip JC-/JC prefix so lean list matches scan/assert `sameJc`. */
+function jcNormSql(expr) {
+  return `UPPER(REGEXP_REPLACE(TRIM(COALESCE(${expr}, '')), '^JC[\\s\\-]*', '', 'i'))`;
+}
+
+/**
+ * Lean shop-floor (out) coils for JC — fast path (no full findCoils COUNT/joins).
+ * Effective JC = latest approved reassign target when present, else store-out JC
+ * (same rule as resolveEffectiveShopFloorLockAssignment).
+ */
+async function leanOutCoils(jc, { search, limit } = {}) {
+  const jcNorm = String(jc || "")
+    .trim()
+    .replace(/^JC[\s\-]*/i, "")
+    .toUpperCase();
+  const vals = [jcNorm];
+  let i = 2;
+  let searchSql = "";
+  if (search) {
+    vals.push(`%${search}%`);
+    searchSql = ` AND (c.coil_no_uid ILIKE $${i} OR ${HEAT_SQL} ILIKE $${i})`;
+    i += 1;
+  }
+  vals.push(Math.min(200, Math.max(1, Number(limit) || 80)));
+  // Latest reassign target only — lighter than full COIL_REASSIGN_JOIN history agg.
+  const latestReassignTarget = `
+    LEFT JOIN LATERAL (
+      SELECT NULLIF(TRIM(COALESCE(ipr.reassign_jc->>'pjobcardno', '')), '') AS target_jc
+      FROM ${R.IN_PROCESS_REQUEST} ipr
+      CROSS JOIN LATERAL jsonb_array_elements(
+        CASE WHEN jsonb_typeof(ipr.coils) = 'array' THEN ipr.coils ELSE '[]'::jsonb END
+      ) AS line
+      WHERE ipr.is_deleted = false
+        AND COALESCE(ipr.approved, false) = true
+        AND (
+          ipr.type = 'reassign'
+          OR NULLIF(TRIM(COALESCE(ipr.reassign_jc->>'pjobcardno', '')), '') IS NOT NULL
+        )
+        AND LOWER(TRIM(line->>'coil_no_uid')) = LOWER(TRIM(c.coil_no_uid))
+        AND NULLIF(TRIM(COALESCE(ipr.reassign_jc->>'pjobcardno', '')), '') IS NOT NULL
+      ORDER BY COALESCE(ipr.approved_at, ipr.updated_at, ipr.created_at) DESC NULLS LAST, ipr.ipr_uid DESC
+      LIMIT 1
+    ) r ON TRUE`;
+  return dbQuery(
+    `SELECT c.coil_no_uid, c.qty, c.status, c.out_uid, ${HEAT_SQL} AS heat_no
+     FROM ${R.COIL_TABLE} c
+     JOIN ${R.OUT_ENTRY} o ON o.out_uid = c.out_uid AND o.is_deleted = false
+     LEFT JOIN ${R.MRN} m ON m.uid = c.mrn_uid
+     ${latestReassignTarget}
+     WHERE LOWER(COALESCE(c.status, '')) = 'out'
+       AND c.out_uid IS NOT NULL
+       AND ${jcNormSql("COALESCE(NULLIF(TRIM(r.target_jc), ''), o.pjobcardno)")} = $1
+       ${searchSql}
+     ORDER BY c.coil_no_uid ASC
+     LIMIT $${i}`,
+    vals
+  );
 }
 
 export async function listEntryCoilOptions(body = {}, user = null) {
@@ -159,56 +268,51 @@ export async function listEntryCoilOptions(body = {}, user = null) {
   const search = String(body.search || "").trim() || undefined;
   const limit = Math.min(200, Math.max(1, Number(body.limit) || 80));
 
-  const poolOut = await findCoils({
-    filters: { shop_floor: true, pjobcardno: jc, status: "out" },
-    search,
-    page: 1,
-    limit,
-    permission: {},
-  });
+  // Panel open (limit:1) only needs next_lot — keep soft-hold/lot logic intact elsewhere.
+  if (limit <= 1 && !search) {
+    const { next } = await savedLotsByHeat([]);
+    return { data: [], total: 0, next_lot: next };
+  }
+
+  // Fast out pool. SA consumed uses findCoils so JC/IPR parity stays exact.
+  const [outRows, consumedPack] = await Promise.all([
+    leanOutCoils(jc, { search, limit }),
+    sa
+      ? findCoils({
+          filters: { pjobcardno: jc, status: "consumed" },
+          search,
+          page: 1,
+          limit,
+          permission: {},
+          skipCount: true,
+        })
+      : Promise.resolve(null),
+  ]);
+
   const byUid = new Map();
-  for (const c of poolOut?.data || []) {
+  for (const c of outRows || []) {
     const key = String(c.coil_no_uid || "").trim().toLowerCase();
     if (key) byUid.set(key, c);
   }
-  if (sa) {
-    const poolConsumed = await findCoils({
-      filters: { pjobcardno: jc, status: "consumed" },
-      search,
-      page: 1,
-      limit,
-      permission: {},
-    });
-    for (const c of poolConsumed?.data || []) {
-      const key = String(c.coil_no_uid || "").trim().toLowerCase();
-      if (key && !byUid.has(key)) byUid.set(key, c);
-    }
+  for (const c of consumedPack?.data || []) {
+    const key = String(c.coil_no_uid || "").trim().toLowerCase();
+    if (key && !byUid.has(key)) byUid.set(key, c);
   }
 
+  const pool = [...byUid.values()];
+  const uids = uidList(pool.map((c) => c.coil_no_uid));
   const [holds, savedLots] = await Promise.all([
-    peSoftHoldByCoilUid(excludeDocno),
-    savedLotsByHeat(),
+    peSoftHoldByCoilUid(excludeDocno, uids),
+    savedLotsByHeat(pool),
   ]);
-  let data = [...byUid.values()].map((c) => {
-    const uid = String(c.coil_no_uid || "").trim();
-    return slimCoilRow(c, holds.get(uid.toLowerCase()) || 0, lotForHeat(c, savedLots), {
+
+  let data = pool.map((c) =>
+    slimCoilRow(c, holds.get(String(c.coil_no_uid || "").toLowerCase()) || 0, lotForHeat(c, savedLots), {
       ignoreHold: sa,
-    });
-  });
-
-  // Normal: pending (available) only. SA: also show consumed (view only — no re-consume).
-  data = data.filter((r) => {
-    if (sa && r.status === "consumed") return true;
-    return r.available_qty == null || r.available_qty > 0;
-  });
-
-  if (search) {
-    const needle = search.toLowerCase();
-    data = data.filter((r) =>
-      [r.coil_no_uid, r.heat_no, r.label].some((v) => String(v || "").toLowerCase().includes(needle))
-    );
-  }
-
+    })
+  );
+  // Normal: available only. SA: also consumed (view / no re-consume).
+  data = data.filter((r) => (sa && r.status === "consumed") || r.available_qty == null || r.available_qty > 0);
   return { data, total: data.length, next_lot: savedLots.next };
 }
 
@@ -223,11 +327,11 @@ export async function scanEntryCoil(body = {}, user = null) {
   assertShopFloorCoil(coil, raw, jc, { allowConsumed: sa });
 
   const excludeDocno = body.exclude_docno ?? body.docno ?? body.id;
-  const [holds, savedLots] = await Promise.all([
-    peSoftHoldByCoilUid(excludeDocno),
-    savedLotsByHeat(),
-  ]);
   const uid = String(coil.coil_no_uid || "").trim();
+  const [holds, savedLots] = await Promise.all([
+    peSoftHoldByCoilUid(excludeDocno, [uid]),
+    savedLotsByHeat([coil]),
+  ]);
   const row = slimCoilRow(coil, holds.get(uid.toLowerCase()) || 0, lotForHeat(coil, savedLots), {
     ignoreHold: sa,
   });
@@ -247,7 +351,10 @@ export async function assertEntryCoilsAllowed(body = {}, user = null, { excludeD
     Number(excludeDocno ?? body.docno ?? body.id) > 0
       ? Number(excludeDocno ?? body.docno ?? body.id)
       : null;
-  const holds = await peSoftHoldByCoilUid(exclude);
+  const holds = await peSoftHoldByCoilUid(
+    exclude,
+    lines.map((l) => l.coil_no_uid)
+  );
   const seen = new Set();
   const out = [];
 
@@ -270,13 +377,18 @@ export async function assertEntryCoilsAllowed(body = {}, user = null, { excludeD
       : holdRaw === Infinity
         ? 0
         : Math.max(0, live - holdRaw);
-    // Stock left → full available. Else keep PE qty (edit / already-consumed select).
-    const useQty =
-      available != null && available > 0
-        ? available
-        : Number(line.qty) > 0
-          ? Number(line.qty)
-          : 0;
+
+    // Out + soft-hold: must use remaining available (block legacy full-hold / over-hold).
+    // Consumed / already-used: keep PE line qty (edit re-save after consume).
+    let useQty = 0;
+    if (status === "consumed") {
+      useQty = Number(line.qty) > 0 ? Number(line.qty) : 0;
+    } else if (available != null && available > 0) {
+      useQty = available;
+    } else if (available == null && Number(line.qty) > 0) {
+      useQty = Number(line.qty);
+    }
+
     const lot = Number(line.lot);
     // Consumed coil: select OK; keep consume=true so soft-hold skips; IPR skips status=consumed.
     const consume = status === "consumed" ? true : Boolean(line.consume);

@@ -123,7 +123,18 @@ export const DB_TABLES = {
   ],
 
   /** HRMS application tables. */
-  hrms: ["hrms_attendance_log", "hrms_attendance", "hrms_gate_pass", "hrms_leave", "hrms_loan", "hrms_deduction"],
+  hrms: [
+    "hrms_attendance_log",
+    "hrms_attendance",
+    "hrms_gate_pass",
+    "hrms_leave",
+    "hrms_loan",
+    "hrms_deduction",
+    "hrms_job",
+    "hrms_job_application",
+    "hrms_job_interview",
+    "hrms_job_comment",
+  ],
 
   purchase: [],
   /** Production application tables. */
@@ -134,8 +145,8 @@ export const DB_TABLES = {
     "prod_plan_log",
     "prod_plan_mp_log",
     "prod_entry",
-    "prod_bin_tx",
-    "prod_bin_tx_log",
+    "prod_bin_transaction",
+    "prod_bin_transaction_log",
   ],
 
   /** Engineering application tables. */

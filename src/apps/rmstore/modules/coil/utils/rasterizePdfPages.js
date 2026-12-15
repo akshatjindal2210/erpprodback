@@ -7,7 +7,7 @@ import os from "os";
 import path from "path";
 import { spawn } from "child_process";
 import { fileURLToPath } from "url";
-import { randomBytes } from "crypto";
+import { createHash, randomBytes } from "crypto";
 
 const CHILD = fileURLToPath(new URL("./rasterizePdfPages.child.js", import.meta.url));
 const TIMEOUT_MS = 45_000;
@@ -20,7 +20,35 @@ const LITE_OPTS = { maxPages: 2, maxEdge: 700, quality: 55 };
  * @param {{ lite?: boolean, timeoutMs?: number }} [opts]
  * @returns {Promise<string[]>} JPEG data URLs, one per page
  */
-export function rasterizePdfPages(diskPath, opts = {}) {
+export async function rasterizePdfPages(diskPath, opts = {}) {
+  // Cache key = hash of the PDF content (+ mode): any change inside the file → new key → fresh pages.
+  const hash = createHash("sha1");
+  for await (const chunk of fs.createReadStream(diskPath)) hash.update(chunk);
+  const key = hash.update(opts.lite ? "|lite" : "|full").digest("hex");
+  const cachePath = path.join(os.tmpdir(), "cfr-pdf-cache", `${key}.json`);
+  try {
+    const cached = JSON.parse(fs.readFileSync(cachePath, "utf8"));
+    if (Array.isArray(cached) && cached.length) return cached;
+  } catch {
+    /* not cached yet */
+  }
+
+  const pages = await renderInChild(diskPath, opts);
+  if (pages.length) {
+    try {
+      fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+      // write then rename: a reader never sees a half-written cache file
+      const tmpPath = `${cachePath}.${randomBytes(4).toString("hex")}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify(pages));
+      fs.renameSync(tmpPath, cachePath);
+    } catch {
+      /* cache is optional */
+    }
+  }
+  return pages;
+}
+
+function renderInChild(diskPath, opts = {}) {
   const outPath = path.join(os.tmpdir(), `cfr-pdf-${randomBytes(8).toString("hex")}.json`);
   const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : TIMEOUT_MS;
   const env = { ...process.env };
@@ -29,6 +57,10 @@ export function rasterizePdfPages(diskPath, opts = {}) {
   }
 
   return new Promise((resolve, reject) => {
+    // On Windows Server the per-session temp dir (…\Temp\2) is deleted at logoff while PM2
+    // keeps running, so make sure it exists before the child writes its result there.
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+
     const child = spawn(process.execPath, [CHILD, diskPath, outPath], {
       stdio: ["ignore", "ignore", "pipe"],
       windowsHide: true,

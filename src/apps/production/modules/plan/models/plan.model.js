@@ -1,7 +1,7 @@
 /** prod_plan model — planCols() aliases DB cols to FE keys. */
 import dbQuery from "../../../../../config/db/db.js";
 import { PRODUCTION_TABLES as T, ENGINEERING_TABLES as E } from "../../../../../config/db/dbTables.js";
-import { buildProcessPlanFromPlanRows, machineStatusKey, parseProcessPlan, PROCESS_STATUS, PROCESS_STATUS_VALUES, rollupJcStatusFromPlanStatuses, stripPlanStatuses } from "../../jc/processPlanStatus.js";
+import { buildProcessPlanFromPlanRows, parseProcessPlan, PROCESS_STATUS, PROCESS_STATUS_VALUES, rollupJcStatusFromPlanStatuses, statusForPlanRow, stripPlanStatuses } from "../../jc/processPlanStatus.js";
 import { updateJobCard } from "../../jc/models/jobCard.model.js";
 import { ratesByMac } from "./planManpower.model.js";
 import { getImsMapsSafe, canonicalCode } from "../../../../ims/lib/utils/erp-api/lookup/imsLookup.js";
@@ -13,7 +13,8 @@ import { getProductionCompleteQtyGateEnabled, getProductionCompleteQtyToleranceP
 
 /**
  * Produced qty for a plan stage = SUM(prod_entry.pqty) for this JC + process
- * (legacy rows with null rproc matched by machine).
+ * (legacy rows with null rproc matched by machine). When the process repeats in another stage of
+ * this JC, entries of the other stage are left out (entries without rstage still count).
  */
 async function producedQtyForPlanLine(line) {
   const empty = { produced: 0, entry_count: 0 };
@@ -38,6 +39,13 @@ async function producedQtyForPlanLine(line) {
   } else if (hasMac) {
     sql += ` AND machine = $2`;
     params.push(mac);
+  }
+
+  const stageNo = Number(line?.stage_no);
+  if (hasProc && stageNo > 0) {
+    params.push(stageNo);
+    sql += ` AND (rstage IS NULL OR rstage = $${params.length}
+      OR (SELECT COUNT(DISTINCT p.stageno) FROM ${T.PLAN} p WHERE p.pjobcardno = $1 AND p.proccode = $2) < 2)`;
   }
 
   const [row] = await runQuery(sql, params);
@@ -530,14 +538,16 @@ export async function syncPlanFromJobCard(card, client = null, planStages = null
   const jcRmDcode = stages.map((s) => rmCols(s.rm_items, null).itemdcode).find(Boolean) || null;
 
   const existing = await runQuery(
-    `SELECT docno, proccode, maccode FROM ${T.PLAN} WHERE pjobcardno = $1`,
+    `SELECT docno, proccode, maccode, stageno FROM ${T.PLAN} WHERE pjobcardno = $1`,
     [pjc],
     client
   );
-  const existingByKey = new Map(
-    existing.map((row) => [`${row.proccode}:${Number(row.maccode) || 0}`, row])
-  );
-  const keepKeys = new Set();
+  // A process may repeat in another stage, so a plan line = stage + process + machine.
+  // Existing rows are matched in two passes so status / act_* survive like before:
+  //   1) exact stage + process + machine, 2) same process + machine (stage renumbered).
+  // Each row is used once; rows not matched are deleted first, so no unique-index clash.
+  const procMacKey = (proccode, maccode) => `${Number(proccode)}:${Number(maccode) || 0}`;
+  const lineKey = (stageNo, proccode, maccode) => `${Number(stageNo) || 0}:${procMacKey(proccode, maccode)}`;
   const qty = Number(card.planqty ?? card.qty) || 0;
   const allMacs = [
     ...new Set(
@@ -546,77 +556,70 @@ export async function syncPlanFromJobCard(card, client = null, planStages = null
   ];
   const rateMap = allMacs.length ? await ratesByMac(allMacs) : new Map();
 
+  const lines = [];
   for (const stage of stages) {
     const proccode = Number(stage.process_id);
     const stageNo = Number.isFinite(Number(stage.stage_no)) ? Number(stage.stage_no) : stage1;
-    const status = PROCESS_STATUS.PLANNING;
     const { itemdcode: stageRm, qty: rmLineQty } = rmCols(stage.rm_items, rmQty);
     const rmItemdcode = stageRm || jcRmDcode;
-    /** Unique index prod_plan_uq = (pjobcardno, proccode, COALESCE(maccode,0)) — one row per key. */
+    /** Unique index prod_plan_stage_uq = (pjobcardno, stageno, proccode, maccode) — one row per machine in a stage. */
     const rawMacs = (stage.machines || []).length
       ? stage.machines.map((m) => Number(m.machine_id) || null)
       : [null];
-    const machineIds = [];
     const seenMac = new Set();
-    for (const m of rawMacs) {
-      const mk = m || 0;
-      if (seenMac.has(mk)) continue;
-      seenMac.add(mk);
-      machineIds.push(m);
-    }
-
-    for (const maccode of machineIds) {
-      const key = `${proccode}:${maccode || 0}`;
-      keepKeys.add(key);
-      const old = existingByKey.get(key);
-      const mins =
-        maccode > 0
-          ? calcMachineSetupRunMins(rateMap.get(Number(maccode)), qty)
-          : { setup_min: null, run_min: null };
-
-      if (old) {
-        // Keep status / act_* / usere·datee — refresh structure, RM, machine mins only.
-        // Same process+machine again in plan (other stage) → UPDATE, never second INSERT.
-        await runQuery(
-          `UPDATE ${T.PLAN}
-           SET stageno = $2, rmitemdcode = $3, rmqty = $4,
-               setupmin = $5, runmin = $6
-           WHERE docno = $1`,
-          [old.docno, stageNo, rmItemdcode, rmLineQty, mins.setup_min, mins.run_min],
-          client
-        );
-      } else {
-        const seq = await nextQueueSeq(runQuery, T.PLAN, maccode, client);
-        const inserted = await runQuery(
-          `INSERT INTO ${T.PLAN}
-             (pjobcardno, proccode, maccode, stageno, status, rmitemdcode, rmqty,
-              seq, setupmin, runmin)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-           RETURNING docno`,
-          [
-            pjc,
-            proccode,
-            maccode,
-            stageNo,
-            status,
-            rmItemdcode,
-            rmLineQty,
-            seq,
-            mins.setup_min,
-            mins.run_min,
-          ],
-          client
-        );
-        const docno = Number(inserted?.[0]?.docno);
-        if (docno > 0) existingByKey.set(key, { docno, proccode, maccode });
-      }
+    for (const maccode of rawMacs) {
+      if (seenMac.has(maccode || 0)) continue;
+      seenMac.add(maccode || 0);
+      lines.push({ stageNo, proccode, maccode, rmItemdcode, rmLineQty, old: null });
     }
   }
 
+  const claimed = new Set();
+  const claim = (line, match) => {
+    const row = existing.find((r) => !claimed.has(r.docno) && match(r));
+    if (row) {
+      claimed.add(row.docno);
+      line.old = row;
+    }
+  };
+  for (const line of lines) claim(line, (r) => lineKey(r.stageno, r.proccode, r.maccode) === lineKey(line.stageNo, line.proccode, line.maccode));
+  for (const line of lines) {
+    if (!line.old) claim(line, (r) => procMacKey(r.proccode, r.maccode) === procMacKey(line.proccode, line.maccode));
+  }
+
   for (const row of existing) {
-    const key = `${row.proccode}:${Number(row.maccode) || 0}`;
-    if (!keepKeys.has(key)) {
+    if (!claimed.has(row.docno)) {
       await runQuery(`DELETE FROM ${T.PLAN} WHERE docno = $1`, [row.docno], client);
+    }
+  }
+
+  for (const line of lines) {
+    const { stageNo, proccode, maccode, rmItemdcode, rmLineQty, old } = line;
+    const mins =
+      maccode > 0
+        ? calcMachineSetupRunMins(rateMap.get(Number(maccode)), qty)
+        : { setup_min: null, run_min: null };
+
+    if (old) {
+      // Keep status / act_* / usere·datee — refresh structure (stage), RM, machine mins only.
+      await runQuery(
+        `UPDATE ${T.PLAN}
+         SET stageno = $2, rmitemdcode = $3, rmqty = $4,
+             setupmin = $5, runmin = $6
+         WHERE docno = $1`,
+        [old.docno, stageNo, rmItemdcode, rmLineQty, mins.setup_min, mins.run_min],
+        client
+      );
+    } else {
+      const seq = await nextQueueSeq(runQuery, T.PLAN, maccode, client);
+      await runQuery(
+        `INSERT INTO ${T.PLAN}
+           (pjobcardno, proccode, maccode, stageno, status, rmitemdcode, rmqty,
+            seq, setupmin, runmin)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        [pjc, proccode, maccode, stageNo, PROCESS_STATUS.PLANNING, rmItemdcode, rmLineQty, seq, mins.setup_min, mins.run_min],
+        client
+      );
     }
   }
 
@@ -643,9 +646,9 @@ export async function applyPlanStatusOverrides(pjobcardno, statusMap, client = n
   // Effective statuses after this override batch (Stage1+2 → Complete in one save; also blocks demoting Stage1 while Stage2 stays Complete).
   const effective = new Map((rows || []).map((r) => [Number(r.docno), String(r.status || "").toLowerCase()]));
   for (const row of rows || []) {
-    const key = machineStatusKey(row.proccode, row.maccode);
-    if (!statusMap.has(key)) continue;
-    const nextStatus = String(statusMap.get(key) || "").toLowerCase();
+    const picked = statusForPlanRow(statusMap, row);
+    if (picked === undefined) continue;
+    const nextStatus = String(picked || "").toLowerCase();
     if (!PROCESS_STATUS_VALUES.includes(nextStatus)) continue;
     effective.set(Number(row.docno), nextStatus);
   }
@@ -662,10 +665,10 @@ export async function applyPlanStatusOverrides(pjobcardno, statusMap, client = n
   }
 
   for (const row of rows || []) {
-    const key = machineStatusKey(row.proccode, row.maccode);
-    if (!statusMap.has(key)) continue;
+    const picked = statusForPlanRow(statusMap, row);
+    if (picked === undefined) continue;
 
-    const nextStatus = String(statusMap.get(key) || "").toLowerCase();
+    const nextStatus = String(picked || "").toLowerCase();
     if (!PROCESS_STATUS_VALUES.includes(nextStatus)) continue;
     if (nextStatus === String(row.status || "").toLowerCase()) continue;
 
@@ -845,14 +848,15 @@ export async function updatePlanLine(docno, patch = {}) {
     else if (Number(patch.maccode) > 0) maccode = Number(patch.maccode);
     // Moving machine → land at end of that machine's queue.
     if (Number(maccode) !== Number(line.maccode)) {
-      // prod_plan_uq: same JC + process cannot sit twice on one machine (null→0).
+      // prod_plan_stage_uq: same JC + stage + process cannot sit twice on one machine (null→0).
       const clash = await runQuery(
         `SELECT docno FROM ${T.PLAN}
          WHERE pjobcardno = $1 AND proccode = $2
            AND COALESCE(maccode, 0) = COALESCE($3::int, 0)
+           AND COALESCE(stageno, 0) = COALESCE($5::int, 0)
            AND docno <> $4
          LIMIT 1`,
-        [String(line.pjobcardno), Number(line.proccode), maccode, Number(line.docno)]
+        [String(line.pjobcardno), Number(line.proccode), maccode, Number(line.docno), Number(line.stage_no) || null]
       );
       if (clash?.length) {
         const err = new Error(

@@ -27,6 +27,8 @@ const HRMS_MODULES = {
   attendance: "hrms_attendance",
   "attendance-log": "hrms_attendance_log",
   "ot-approval": "hrms_ot_approval",
+  "job-openings": "hrms_job_opening",
+  "job-applications": "hrms_job_application",
   "gate-pass": "hrms_gate_pass",
   leave: "hrms_leave",
   loan: "hrms_loan",

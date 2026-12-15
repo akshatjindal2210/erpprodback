@@ -344,6 +344,85 @@ export async function resolveAudience(audienceInput) {
 }
 
 
+/* ─── Send To → Record User ───────────────────────────────────────────────
+ * The template picks record fields that hold a user (e.g. assigned_user_id, created_by).
+ * When an entry is saved, the values of those fields become the recipients:
+ *   number → user id,  text → username or name.
+ */
+
+/** RM Store screens show the stored rack+row "3A" as row+rack "A3" — same here. */
+const rmLocationLabel = (locationNo) =>
+  String(locationNo).replace(/^(\d+)([A-Za-z]+)$/, (_, rack, row) => row.toUpperCase() + rack);
+
+/** Extra setup for some modules: nested user fields for the picker + each user's own variables. */
+export const RECORD_USER_EXTRAS = {
+  audit: { fields: ["assigned_user_id"], vars: auditLocationVars }, // IMS Inventory Audit
+  rm_inventory_audit: { fields: ["assigned_user_id"], vars: (record) => auditLocationVars(record, rmLocationLabel) }, // RM Inventory Audit
+};
+
+/**
+ * Audit: each assigned user's own locations (label = how the screen shows a location).
+ * Returns { 5: { my_locations: "A3, E7", my_location_count: "2" }, 3: { … } }
+ */
+function auditLocationVars(record, label = (locationNo) => locationNo) {
+  const locationsByUser = {};
+  for (const loc of record.locations || []) {
+    if (loc.is_active === false || !loc.assigned_user_id || !loc.location_no) continue;
+    const userId = loc.assigned_user_id;
+    locationsByUser[userId] = [...(locationsByUser[userId] || []), label(loc.location_no)];
+  }
+
+  const vars = {};
+  for (const [userId, locations] of Object.entries(locationsByUser)) {
+    vars[userId] = { my_locations: locations.join(", "), my_location_count: String(locations.length) };
+  }
+  return vars;
+}
+
+/** Collect every value of `field` found anywhere in the record (inside lists too). Inactive rows are skipped. */
+function collectFieldValues(node, field, values) {
+  if (Array.isArray(node)) {
+    for (const item of node) collectFieldValues(item, field, values);
+    return;
+  }
+  if (!node || typeof node !== "object" || node.is_active === false) return;
+
+  for (const [key, value] of Object.entries(node)) {
+    if (value && typeof value === "object") {
+      collectFieldValues(value, field, values); // look inside nested objects / lists
+    } else if (key === field && String(value ?? "").trim()) {
+      values.add(String(value).trim());
+    }
+  }
+}
+
+/** Users named in the template's record fields — each with their own extra variables (if any). */
+async function resolveRecordUsers(tpl, record) {
+  // 1. Values of the chosen fields, e.g. ["5", "3"] or ["Akshat Jindal"]
+  const values = new Set();
+  for (const field of normalizeAudience(tpl.audience).record_users.ids) {
+    collectFieldValues(record, field, values);
+  }
+  if (!values.size) return [];
+
+  // 2. Match them to active users by id, username or name
+  const list = [...values];
+  const users = await dbQuery(
+    `SELECT u.id, u.name, u.phone, u.email
+     FROM ${M.USERS} u
+     WHERE u.is_deleted = false
+       AND COALESCE(u.status, 'active') <> 'inactive'
+       AND (u.id::text = ANY($1::text[])
+         OR LOWER(u.username) = ANY($2::text[])
+         OR LOWER(u.name) = ANY($2::text[]))`,
+    [list, list.map((v) => v.toLowerCase())]
+  );
+
+  // 3. Each user's own variables (e.g. audit → their locations)
+  const varsByUser = RECORD_USER_EXTRAS[tpl.module_name]?.vars(record) || {};
+  return users.map((user) => ({ ...user, extraVars: varsByUser[user.id] || {} }));
+}
+
 async function sendPwa({ tpl, user, title, body, appType, notifyUrl }) {
   const trigger_key = `module_${tpl.id}`.slice(0, 50);
   const brand = resolvePushAppBrand(appType);
@@ -419,7 +498,7 @@ async function sendEmail({ user, title, body }) {
   return { ok: false, error: "Email gateway not configured", skipped: true, title, body };
 }
 
-async function deliverTemplate(tpl, event, { recordVars, recordId, actorName, sourceAction = "" }) {
+async function deliverTemplate(tpl, event, { recordVars, recordId, actorName, sourceAction = "", record = null }) {
   const labelAction = sourceAction || event;
   const baseVars = {
     ...recordVars,
@@ -447,6 +526,12 @@ async function deliverTemplate(tpl, event, { recordVars, recordId, actorName, so
   const logBuffer = [];
 
   let recipients = await resolveAudience(tpl.audience ?? effectiveAudience(tpl));
+  // Add the users named on the record. Someone already in the list is not added twice — they just get their extra variables.
+  for (const recordUser of await resolveRecordUsers(tpl, record)) {
+    const existing = recipients.find((u) => Number(u.id) === Number(recordUser.id));
+    if (existing) existing.extraVars = recordUser.extraVars;
+    else recipients.push(recordUser);
+  }
   if (!recipients.length) {
     console.warn(`[Module notify] template ${tpl.id} (${tpl.name}): no recipients for audience`);
     logBuffer.push({
@@ -473,7 +558,7 @@ async function deliverTemplate(tpl, event, { recordVars, recordId, actorName, so
   }
 
   await runPool(recipients, DELIVER_CONCURRENCY, async (user) => {
-    const vars = { ...baseVars, user_name: user.name ?? "" };
+    const vars = { ...baseVars, ...(user.extraVars || {}), user_name: user.name ?? "" };
     const title = renderTemplate(tpl.subject || `${tpl.module_label} — ${humanizeTriggerEvent(event)}`, vars);
     const body = renderTemplate(tpl.message, vars);
     const message = title ? `${title}\n\n${body}` : body;
@@ -639,7 +724,14 @@ export async function dispatchModuleEvent({
       }
       matched = true;
       try {
-        await deliverTemplate(tpl, event, { recordVars, recordId, actorName, sourceAction });
+        await deliverTemplate(tpl, event, {
+          recordVars,
+          recordId,
+          actorName,
+          sourceAction,
+          // The saved entry for "Record User" fields: log details + record + response data
+          record: { ...body, ...record, ...responseData },
+        });
       } catch (err) {
         console.error(`[Module notify] template ${tpl.id} failed:`, err.message);
       }

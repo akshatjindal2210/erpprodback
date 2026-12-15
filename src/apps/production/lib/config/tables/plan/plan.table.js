@@ -46,7 +46,11 @@ export async function createProdPlanTable() {
   ]);
 
   await ensureIndexes(dbQuery, [
-    `CREATE UNIQUE INDEX IF NOT EXISTS prod_plan_uq ON ${T.PLAN} (pjobcardno, proccode, COALESCE(maccode, 0))`,
+    // One row per JC + stage + process + machine: the same process may repeat in another stage
+    // (Engineering setting eng_repeat_mid_process). Create the new index first, then drop the old
+    // stage-less one (prod_plan_uq) — old rows are already unique, so this never fails.
+    `CREATE UNIQUE INDEX IF NOT EXISTS prod_plan_stage_uq ON ${T.PLAN} (pjobcardno, COALESCE(stageno, 0), proccode, COALESCE(maccode, 0))`,
+    `DROP INDEX IF EXISTS prod_plan_uq`,
     `CREATE INDEX IF NOT EXISTS prod_plan_pjc_idx ON ${T.PLAN} (pjobcardno)`,
     `CREATE INDEX IF NOT EXISTS prod_plan_mac_seq_idx ON ${T.PLAN} (maccode, seq)`,
     // M/C live load: open lines by machine (status stored lowercase)
