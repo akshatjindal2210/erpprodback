@@ -146,7 +146,7 @@ const LIST_SQL = `SELECT ${planCols("p")},
   j.docno AS job_card_docno, j.itemdcode, j.planqty AS qty,
   j.jobcarddt, j.status AS card_status
   FROM ${T.PLAN} p
-  INNER JOIN ${T.JC} j ON j.pjobcardno = p.pjobcardno AND j.approved = true AND COALESCE(j.is_deleted, false) = false
+  INNER JOIN ${T.MJCNEW} j ON j.pjobcardno = p.pjobcardno AND j.isapp = true AND j.isdel = false
   ${JOIN}`;
 
 /** Run query — uses transaction client if given. */
@@ -688,13 +688,13 @@ export async function applyPlanStatusOverrides(pjobcardno, statusMap, client = n
   }
 }
 
-/** Roll plan line statuses → prod_jc.status + status_code. */
+/** Roll plan line statuses → mjcnew.status + statuscode. */
 export async function syncJobCardStatusFromPlans(pjobcardno, client = null, by = "System") {
   const pjc = String(pjobcardno || "").trim();
   if (!pjc) return null;
 
   const [card] = await runQuery(
-    `SELECT docno, status, status_code FROM ${T.JC} WHERE pjobcardno = $1 AND is_deleted = false`,
+    `SELECT docno, status, statuscode AS status_code FROM ${T.MJCNEW} WHERE pjobcardno = $1 AND isdel = false`,
     [pjc],
     client
   );

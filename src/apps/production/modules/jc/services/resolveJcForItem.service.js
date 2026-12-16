@@ -35,24 +35,26 @@ function classifyItemJcs(rows = []) {
 }
 
 async function defaultListJcsByItemdcode(itemdcode, client = null) {
+  // ims_shortage → prod_jc (accept) → mjcnew (job card).
   const sql = `
     SELECT
       jc.docno,
       jc.pjobcardno,
       jc.status,
-      jc.status_code,
-      jc.created_at
+      jc.statuscode AS status_code,
+      jc.datec AS created_at
     FROM ${IMS_TABLES.SHORTAGE} s
-    INNER JOIN ${PRODUCTION_TABLES.JC} jc
-      ON jc.docno = s.docno
+    INNER JOIN ${PRODUCTION_TABLES.JC} a
+      ON a.docno = s.docno AND a.isdel = false
+    INNER JOIN ${PRODUCTION_TABLES.MJCNEW} jc
+      ON jc.docno = a.mjcdocno
     WHERE
       s.itemdcode = $1
       AND s.docno IS NOT NULL
       AND COALESCE(s.is_deleted, false) = false
-      AND COALESCE(jc.is_deleted, false) = false
-      -- TODO: if an explicit Cancelled status is introduced later, exclude it here.
-    GROUP BY jc.docno, jc.pjobcardno, jc.status, jc.status_code, jc.created_at
-    ORDER BY jc.created_at ASC NULLS LAST, jc.docno ASC
+      AND jc.isdel = false
+    GROUP BY jc.docno, jc.pjobcardno, jc.status, jc.statuscode, jc.datec
+    ORDER BY jc.datec ASC NULLS LAST, jc.docno ASC
   `;
   if (client) {
     const out = await client.query(sql, [itemdcode]);
@@ -65,9 +67,9 @@ async function defaultLockJobCardById(docno, client) {
   if (!client) return null;
   const out = await client.query(
     `
-      SELECT docno, pjobcardno, status, status_code, created_at
-      FROM ${PRODUCTION_TABLES.JC}
-      WHERE docno = $1 AND COALESCE(is_deleted, false) = false
+      SELECT docno, pjobcardno, status, statuscode AS status_code, datec AS created_at
+      FROM ${PRODUCTION_TABLES.MJCNEW}
+      WHERE docno = $1 AND isdel = false
       FOR UPDATE
     `,
     [docno]

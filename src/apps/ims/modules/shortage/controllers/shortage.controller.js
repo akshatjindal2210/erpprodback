@@ -329,7 +329,10 @@ async function attachJobCard(rows = []) {
   const docnos = [...new Set(rows.map((r) => Number(r.docno)).filter(Boolean))];
   if (!docnos.length) return rows;
   const cards = await dbQuery(
-    `SELECT docno, pjobcardno FROM ${P.JC} WHERE docno = ANY($1::int[]) AND COALESCE(is_deleted, false) = false`,
+    `SELECT a.docno, jc.pjobcardno
+     FROM ${P.JC} a
+     LEFT JOIN ${P.MJCNEW} jc ON jc.docno = a.mjcdocno AND jc.isdel = false
+     WHERE a.docno = ANY($1::int[]) AND a.isdel = false`,
     [docnos]
   );
   const byDocno = new Map(cards.map((c) => [Number(c.docno), c]));
@@ -875,13 +878,13 @@ export const getShortageMasterList = async (req, res) => {
           year_month: ym,
           entry_count: Number(r.entry_count) || 0,
           total_shortage_qty: total,
-          full_shortage_qty: Number(r.total_shortage_qty) || 0, // incl. Deviation — used for Weight
+          full_shortage_qty: Number(r.total_shortage_qty) || 0, // all types incl. Deviation — used for Weight
           type_qty: SHORTAGE_TYPES.map((typeName, i) => ({
             type: typeName,
             qty: Number(r[MASTER_TYPE_QTY_KEYS[i]]) || 0,
           })).filter((x) => x.qty > 0),
           produced_qty: produced,
-          remaining_balance: (Number(r.total_shortage_qty) || 0) - produced,
+          remaining_balance: total - produced, // Balance = Total Shortage (PPC + Additional) − Pack
           created_at: r.created_at || null,
           created_by: r.created_by || null,
           created_by_name: r.created_by || null,

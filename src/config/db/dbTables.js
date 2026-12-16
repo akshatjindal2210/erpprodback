@@ -140,6 +140,7 @@ export const DB_TABLES = {
   /** Production application tables. */
   production: [
     "prod_jc",
+    "mjcnew",
     "prod_plan",
     "prod_plan_mp",
     "prod_plan_log",

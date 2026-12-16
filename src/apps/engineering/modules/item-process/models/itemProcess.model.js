@@ -666,8 +666,8 @@ export async function deletePrime({ id, user }) {
 
     // A prime with an open Job Card (not Complete) is in use — it cannot be deleted.
     const { rows: openJc } = await client.query(
-      `SELECT pjobcardno FROM ${P.JC}
-       WHERE itemdcode = $1 AND is_deleted = false AND status_code <> $2
+      `SELECT pjobcardno FROM ${P.MJCNEW}
+       WHERE itemdcode = $1 AND isdel = false AND statuscode <> $2
        ORDER BY docno LIMIT 5`,
       [itemDcode, JOB_CARD_STATUS_CODE.COMPLETE]
     );

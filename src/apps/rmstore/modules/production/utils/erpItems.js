@@ -72,16 +72,19 @@ async function enrichPrdRunJcFromProdJobCards(erpRows = []) {
     }
     if (!byNo.size) return erpRows;
 
+    // mjcnew = job card; its shortage lines hang on prod_jc accept rows (ims_shortage.docno = prod_jc.docno).
     const cards = await dbQuery(
-      `SELECT pjobcardno, itemdcode, docno
-       FROM ${PRODUCTION_TABLES.JC}
-       WHERE is_deleted = false
-         AND UPPER(TRIM(pjobcardno)) = ANY($1::text[])`,
+      `SELECT jc.pjobcardno, jc.itemdcode, jc.docno,
+              ARRAY(SELECT a.docno FROM ${PRODUCTION_TABLES.JC} a
+                    WHERE a.mjcdocno = jc.docno AND a.isdel = false) AS acc_docnos
+       FROM ${PRODUCTION_TABLES.MJCNEW} jc
+       WHERE jc.isdel = false
+         AND UPPER(TRIM(jc.pjobcardno)) = ANY($1::text[])`,
       [[...byNo.keys()]]
     );
     if (!cards.length) return erpRows;
 
-    const docnos = [...new Set(cards.map((c) => Number(c.docno)).filter(Boolean))];
+    const docnos = [...new Set(cards.flatMap((c) => (c.acc_docnos || []).map(Number)).filter(Boolean))];
     const lines = docnos.length
       ? await dbQuery(
           `SELECT docno, itemdcode, qty FROM ${IMS_TABLES.SHORTAGE}
@@ -109,8 +112,10 @@ async function enrichPrdRunJcFromProdJobCards(erpRows = []) {
       if (!erp) continue;
 
       let planqty = 0;
-      for (const line of linesByDoc.get(Number(c.docno)) || []) {
-        planqty += Number(line.qty) || 0;
+      for (const accDocno of c.acc_docnos || []) {
+        for (const line of linesByDoc.get(Number(accDocno)) || []) {
+          planqty += Number(line.qty) || 0;
+        }
       }
       const rm_weight = issueQtyKg(gweightOf(c.itemdcode), planqty) || 0;
       const part_weight =

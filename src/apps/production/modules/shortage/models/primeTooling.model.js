@@ -1,6 +1,6 @@
 /**
- * Tooling Yes/No after shortage approve — stored on prod_job_card
- * (tooling_approved NULL = pending; true/false = register Yes/No).
+ * Tooling Yes/No after shortage accept — stored on prod_jc (accept rows)
+ * (toola NULL = pending; true/false = register Yes/No; toolr remark; usert/datet by/at).
  */
 import { listJobCardsForTooling, resetJobCardToolingToPending, saveJobCardTooling } from "../../jc/models/jobCard.model.js";
 
@@ -34,13 +34,14 @@ export async function attachTooling(groups = [], { withRemark = true } = {}) {
 
   const { default: dbQuery } = await import("../../../../../config/db/db.js");
   const { PRODUCTION_TABLES: T } = await import("../../../../../config/db/dbTables.js");
+  // Item's pending accepts first (what Maintain JC → New uses), else its latest accept.
   const rows = await dbQuery(
     `SELECT DISTINCT ON (itemdcode)
-        itemdcode AS prime_item_dcode, tooling_approved AS approved, tooling_remark AS remark,
-        tooling_by, tooling_at
+        itemdcode AS prime_item_dcode, toola AS approved, toolr AS remark,
+        usert AS tooling_by, datet AS tooling_at
      FROM ${T.JC}
-     WHERE is_deleted = false AND itemdcode = ANY($1::int[])
-     ORDER BY itemdcode, docno DESC`,
+     WHERE isdel = false AND itemdcode = ANY($1::int[])
+     ORDER BY itemdcode, (mjcdocno IS NOT NULL), (toola IS NULL), docno DESC`,
     [keys]
   );
   const byItem = new Map(rows.map((r) => [Number(r.prime_item_dcode), r]));

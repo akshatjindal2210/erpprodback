@@ -476,8 +476,8 @@ export async function itemGweightForJc(jc) {
   if (!jc) return null;
   try {
     const rows = await dbQuery(
-      `SELECT itemdcode FROM ${T.JC}
-       WHERE pjobcardno = $1 AND COALESCE(is_deleted, false) = false
+      `SELECT itemdcode FROM ${T.MJCNEW}
+       WHERE pjobcardno = $1 AND isdel = false
        ORDER BY docno DESC LIMIT 1`,
       [jc],
     );
@@ -497,8 +497,8 @@ export async function withJcQtyKg(rows = []) {
   if (jcs.length) {
     try {
       const jcRows = await dbQuery(
-        `SELECT DISTINCT ON (pjobcardno) pjobcardno, itemdcode FROM ${T.JC}
-         WHERE pjobcardno = ANY($1::text[]) AND COALESCE(is_deleted, false) = false
+        `SELECT DISTINCT ON (pjobcardno) pjobcardno, itemdcode FROM ${T.MJCNEW}
+         WHERE pjobcardno = ANY($1::text[]) AND isdel = false
          ORDER BY pjobcardno, docno DESC`,
         [jcs],
       );

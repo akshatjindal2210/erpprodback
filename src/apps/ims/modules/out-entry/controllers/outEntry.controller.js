@@ -157,8 +157,13 @@ export const createOutEntry = async (req, res) => {
         });
       }
 
+      // Inventory Out: an item must be picked and every box must be of that item.
+      const itemDcode = Number(req.body.item_dcode);
+      if (isOutEntryInventoryOut(entry_type) && !(itemDcode > 0)) {
+        return res.status(400).json({ success: false, message: "Select an item." });
+      }
       const scanErr = isOutEntryInventoryOut(entry_type)
-        ? await validateOutEntryInventoryOutScannedBoxes(scannedList)
+        ? await validateOutEntryInventoryOutScannedBoxes(scannedList, null, { item_dcode: itemDcode })
         : await validateOutEntryOtherScannedBoxes(scannedList);
       if (scanErr) return res.status(400).json({ success: false, message: scanErr });
 
@@ -351,7 +356,8 @@ export const updateOutEntry = async (req, res) => {
 
       if (scanned_boxes !== undefined) {
         if (finalScanned.length > 0) {
-          const scanErr = await validateOutEntryInventoryOutScannedBoxes(finalScanned, out_uid);
+          // Item picked on edit → same item lock (older entries without an item keep working).
+          const scanErr = await validateOutEntryInventoryOutScannedBoxes(finalScanned, out_uid, { item_dcode: req.body.item_dcode });
           if (scanErr) return res.status(400).json({ success: false, message: scanErr });
         }
       } else {

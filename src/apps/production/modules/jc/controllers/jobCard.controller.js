@@ -8,7 +8,7 @@ import { auditUserName } from "../../../../core/lib/utils/auth/approval.js";
 import { logActivity } from "../../../../core/lib/utils/activity/logActivity.js";
 import { getImsMapsSafe, canonicalCode } from "../../../../ims/lib/utils/erp-api/lookup/imsLookup.js";
 import { loadJobCardActivity } from "../services/jobCardActivity.service.js";
-import { assignErpNumbersToJobCard, checkPrimeAndFinish, deleteSiblingOpenStubs, findJobCard, findJobCardByShortageIds, findPrimeProcess, hardDeleteJobCard, updateJobCard } from "../models/jobCard.model.js";
+import { assignErpNumbersToJobCard, checkPrimeAndFinish, findJobCard, findJobCardByShortageIds, findPrimeProcess, hardDeleteJobCard, updateJobCard } from "../models/jobCard.model.js";
 import { holdAllPlanLines, jobCardHasPlan, saveJobCardPlan } from "../../plan/models/plan.model.js";
 import { listPlanningTableRows } from "../../plan/services/plan.service.js";
 import { calcJobCardProductionTime, estimateProductionForItem } from "../jobCardProductionTime.js";
@@ -30,7 +30,7 @@ function jobCardSaveError(err, fallback) {
   if (err?.code === "23505") {
     const key = String(err.constraint || err.message || "");
     if (key.includes("prod_plan_stage_uq") || key.includes("prod_plan_uq")) return { status: 409, message: "Already on this machine for the same process in this stage. Remove the duplicate and try again." };
-    if (key.includes("prod_jc_pjobcardno")) return { status: 409, message: "This job card number already exists. Use a different number." };
+    if (key.includes("pjobcardno") || key.includes("mjcnew_erp_no_uq")) return { status: 409, message: "This job card number already exists. Use a different number." };
     return { status: 409, message: "This record already exists." };
   }
   return { status: err?.statusCode || 500, message: err?.message || fallback };
@@ -40,7 +40,14 @@ export const getJobCardRegister = async (req, res) => {
   try {
     const approved = parseApprovedFilter(req.body?.approved);
     const simple = req.body?.simple === true || req.body?.simple === "true" || req.body?.picker === true;
-    const data = simple ? await loadRegisterPickerList(approved) : await loadRegisterList(approved);
+    const data = simple
+      ? await loadRegisterPickerList(approved)
+      : await loadRegisterList(approved, {
+          dateFilter: true,
+          from_date: req.body?.from_date || req.body?.fromDate,
+          to_date: req.body?.to_date || req.body?.toDate,
+          view_days: isSuperAdminUser(req) ? 0 : Number(req.permission?.can_view_days) || 0,
+        });
     res.json({ success: true, data, total: data.length });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message || "Failed to load job card register." });
@@ -152,8 +159,9 @@ export const createJobCard = async (req, res) => {
         [ids]
       );
       const usedIds = new Set(usedRes.rows.map((r) => r.id));
+      const ownAcc = new Set((existing.acc_docnos || []).map(Number));
       for (const r of rows) {
-        if (Number(r.docno) === existing.docno) usedIds.delete(Number(r.id));
+        if (ownAcc.has(Number(r.docno))) usedIds.delete(Number(r.id));
       }
       assertUsable(ids, rows, usedIds);
 
@@ -183,9 +191,10 @@ export const createJobCard = async (req, res) => {
           String(req.body?.jobcarddt ?? req.body?.job_date ?? "").trim().slice(0, 10) ||
           new Date().toISOString().slice(0, 10);
         const fyid = await resolveFyidForJobCard(jobcarddt, req.body?.fyid);
+        // Draft → job card (mjcnew, same docno) with ERP number; pending accepts get linked.
         const assigned = await assignErpNumbersToJobCard(
           existing.docno,
-          { jobcarddt, fyid, jobcardnoOverride: parseJobcardnoOverride(req) },
+          { jobcarddt, fyid, jobcardnoOverride: parseJobcardnoOverride(req), user, planqty, remarks },
           client
         );
         if (assigned) cardRow = assigned;
@@ -213,7 +222,7 @@ export const createJobCard = async (req, res) => {
         erpSynced = true;
     }
 
-      // --- DB: prod_jc meta + prod_plan structure/status (same TX) ---
+      // --- DB: mjcnew meta + prod_plan structure/status (same TX) ---
       const saved = await updateJobCard(
         existing.docno,
         {
@@ -229,7 +238,6 @@ export const createJobCard = async (req, res) => {
       );
       if (String(saved?.pjobcardno || "").trim()) {
         await saveJobCardPlan(saved, { client, planStages: processPlan, statusOverrides, by: user });
-        await deleteSiblingOpenStubs(saved.docno, saved.itemdcode, client);
       }
 
       return { saved, erpSynced };
@@ -294,12 +302,20 @@ export const updateJobCardById = async (req, res) => {
             .trim()
             .slice(0, 10) || new Date().toISOString().slice(0, 10);
         const fyid = await resolveFyidForJobCard(jobcarddt, req.body?.fyid);
+        // Draft → job card (mjcnew, same docno) with ERP number; pending accepts get linked.
         const assigned = await assignErpNumbersToJobCard(
           docno,
-          { jobcarddt, fyid, jobcardnoOverride: parseJobcardnoOverride(req) },
+          {
+            jobcarddt,
+            fyid,
+            jobcardnoOverride: parseJobcardnoOverride(req),
+            user: auditUserName(req) || "system",
+            planqty: fields.planqty ?? existing.planqty,
+            remarks: fields.remarks !== undefined ? fields.remarks : existing.remarks,
+          },
           client
         );
-        if (assigned) draft = { ...draft, ...assigned };
+        if (assigned) draft = { ...draft, ...assigned, ...fields };
       }
 
       const accCode = req.body?.acc_code ?? ERP_ACC_CODE;
@@ -314,7 +330,7 @@ export const updateJobCardById = async (req, res) => {
         erpSynced = true;
       }
 
-      // --- DB: prod_jc meta + prod_plan structure/status ---
+      // --- DB: mjcnew meta + prod_plan structure/status ---
       const row = Object.keys(fields).length ? await updateJobCard(docno, fields, client) : draft;
       if (String(row?.pjobcardno || "").trim()) {
         const by = auditUserName(req) || "System";
@@ -330,7 +346,6 @@ export const updateJobCardById = async (req, res) => {
           }
         );
         if (holdJc) await holdAllPlanLines(row.pjobcardno, client, by);
-        await deleteSiblingOpenStubs(row.docno, row.itemdcode, client);
       }
       return row;
     });
@@ -392,8 +407,9 @@ export const deleteJobCardById = async (req, res) => {
       }
     }
 
-    // --- DB: prod_job_card hard delete ---
-    const deleted = await withTransaction(async (client) => hardDeleteJobCard(docno, client));
+    // --- DB: mjcnew delete (plan cascades) + accepts soft-deleted + shortages back to New Shortage ---
+    const user = auditUserName(req) || "system";
+    const deleted = await withTransaction(async (client) => hardDeleteJobCard(docno, client, user));
     if (!deleted) return res.status(404).json({ success: false, message: "Job card not found." });
 
     await logActivity(req, { action: "delete", entity: ENTITY, entity_id: docno, appType: "production", record: deleted });
@@ -433,9 +449,15 @@ export const getPendingShortageForJobCard = async (req, res) => {
     // Pending Jobwork: only ACCEPTED shortage NOT already on a numbered JC (Running/Hold/Complete).
     // Not-yet-accepted shortage lives in Maintain Job Card → New Shortage until accepted.
     // New shortage after a Running JC → only the new open-stub qty shows here (not old qty).
+    // Optional Report filter (Month / Date) on the shortage date — YYYY-MM-DD only, so safe to inline.
+    const isDay = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(d));
+    const from = String(req.body?.from_date ?? "").slice(0, 10);
+    const to = String(req.body?.to_date ?? "").slice(0, 10);
     const rows = await loadProductionShortages([
       primeStatusSql("accepted"),
       `NOT (${shortageOnNumberedJobCardSql("s")})`,
+      ...(isDay(from) ? [`s.month >= '${from}'::date`] : []),
+      ...(isDay(to) ? [`s.month <= '${to}'::date`] : []),
     ]);
     const grouped = groupByPrimeItem(rows);
     const data = grouped.map(slimJobCardPendingGroup);

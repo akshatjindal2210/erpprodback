@@ -1,7 +1,7 @@
 /**
  * Production → Tooling (Pending + Register).
- * Source of truth: prod_job_card.tooling_approved (per prime, latest card).
- *   Pending: tooling_approved IS NULL | Register: true/false (+ remark, by, at)
+ * Source of truth: prod_jc.toola (accept rows, per prime item).
+ *   Pending: toola IS NULL | Register: true/false (+ toolr remark, usert by, datet at)
  */
 import { auditUserName } from "../../../../core/lib/utils/auth/approval.js";
 import { logActivity } from "../../../../core/lib/utils/activity/logActivity.js";

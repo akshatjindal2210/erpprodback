@@ -136,7 +136,7 @@ export async function resolveFyidForJobCard(jobcarddt, overrideFyid = null) {
 }
 
 /**
- * Next number = max(ERP lists for series, local prod_jc.jobcardno for series+fyid) + 1.
+ * Next number = max(ERP lists for series, local mjcnew.jobcardno for series+fyid) + 1.
  * Pass TX `client` so allocate + insert see the same local max (avoids duplicate jobcardno races).
  */
 export async function nextJobcardno(jcseriescode, fyid, client = null) {
@@ -159,9 +159,9 @@ export async function nextJobcardno(jcseriescode, fyid, client = null) {
   const fy = Number(fyid);
   const localSql =
     fy > 0
-      ? `SELECT COALESCE(MAX(jobcardno), 0)::int AS m FROM ${T.JC}
+      ? `SELECT COALESCE(MAX(jobcardno), 0)::int AS m FROM ${T.MJCNEW}
          WHERE jcseriescode = $1 AND fyid = $2 AND jobcardno IS NOT NULL`
-      : `SELECT COALESCE(MAX(jobcardno), 0)::int AS m FROM ${T.JC}
+      : `SELECT COALESCE(MAX(jobcardno), 0)::int AS m FROM ${T.MJCNEW}
          WHERE jcseriescode = $1 AND jobcardno IS NOT NULL`;
   const localParams = fy > 0 ? [series, fy] : [series];
   const localRows = client

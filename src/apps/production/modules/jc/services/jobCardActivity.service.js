@@ -2,7 +2,7 @@
  * Maintain Job Card → Activity Log (one job card's history, newest first).
  *
  * Source: mst_activity_logs (written by logActivity on every save) — no extra table.
- *   Job card    : entity = 'production_job_card', entity_id = prod_jc.docno
+ *   Job card    : entity = 'production_job_card', entity_id = card docno (mjcnew / prod_jc — one series)
  *   Its shortage: entity = 'production_shortage', entity_id = prime item dcode
  */
 import dbQuery from "../../../../../config/db/db.js";
@@ -70,7 +70,14 @@ const mergeDocnoOf = (info = {}) =>
 
 /** Activity of one job card (+ its prime item's shortage decisions), newest first. */
 export async function loadJobCardActivity(docno) {
-  const [card] = await dbQuery(`SELECT itemdcode FROM ${T.JC} WHERE docno = $1`, [docno]); // deleted cards too
+  // Job card (mjcnew) or accept row (prod_jc, deleted too) — docno is one series across both.
+  const [card] = await dbQuery(
+    `SELECT itemdcode FROM ${T.MJCNEW} WHERE docno = $1
+     UNION ALL
+     SELECT itemdcode FROM ${T.JC} WHERE docno = $1
+     LIMIT 1`,
+    [docno]
+  );
   const itemKey = card?.itemdcode != null ? String(card.itemdcode) : null;
   // JC by docno · shortage by prime itemdcode · legacy bulk Accept (entity_id null) via merge docno / prime_items in info.
   const rows = await dbQuery(

@@ -208,7 +208,7 @@ export async function jcPlan(body = {}) {
   let itemdcode = Number(body.itemdcode ?? body.item_dcode);
   if (!(itemdcode > 0)) {
     const [jcRow] = await dbQuery(
-      `SELECT itemdcode FROM ${T.JC} WHERE pjobcardno = $1 AND COALESCE(is_deleted, false) = false LIMIT 1`,
+      `SELECT itemdcode FROM ${T.MJCNEW} WHERE pjobcardno = $1 AND isdel = false LIMIT 1`,
       [jc]
     );
     itemdcode = Number(jcRow?.itemdcode) || null;
@@ -248,8 +248,8 @@ async function lastCompletedJc(maccode = null) {
   const vals = [];
   let i = 1;
   let where = `
-    j.approved = true
-    AND COALESCE(j.is_deleted, false) = false
+    j.isapp = true
+    AND j.isdel = false
     AND NULLIF(TRIM(p.pjobcardno), '') IS NOT NULL
     AND LOWER(TRIM(COALESCE(p.status, ''))) = 'complete'
   `;
@@ -261,7 +261,7 @@ async function lastCompletedJc(maccode = null) {
     `SELECT p.pjobcardno, p.maccode, j.itemdcode,
             COALESCE(p.actend, p.datee) AS completed_at
      FROM ${T.PLAN} p
-     INNER JOIN ${T.JC} j ON j.pjobcardno = p.pjobcardno
+     INNER JOIN ${T.MJCNEW} j ON j.pjobcardno = p.pjobcardno
      WHERE ${where}
      ORDER BY p.actend DESC NULLS LAST, p.datee DESC NULLS LAST, p.docno DESC
      LIMIT 1`,
@@ -289,8 +289,8 @@ export async function runningJcs(body = {}, user = null) {
   const vals = [];
   let i = 1;
   let where = `
-    j.approved = true
-    AND COALESCE(j.is_deleted, false) = false
+    j.isapp = true
+    AND j.isdel = false
     AND NULLIF(TRIM(p.pjobcardno), '') IS NOT NULL
     AND LOWER(TRIM(COALESCE(p.status, ''))) = 'running'
   `;
@@ -302,7 +302,7 @@ export async function runningJcs(body = {}, user = null) {
   const rows = await dbQuery(
     `SELECT DISTINCT p.pjobcardno
      FROM ${T.PLAN} p
-     INNER JOIN ${T.JC} j ON j.pjobcardno = p.pjobcardno
+     INNER JOIN ${T.MJCNEW} j ON j.pjobcardno = p.pjobcardno
      WHERE ${where}
      ORDER BY p.pjobcardno`,
     vals
@@ -343,9 +343,9 @@ export async function assertEntryJcAllowed(body = {}, user = null) {
   let sql = `
     SELECT LOWER(TRIM(COALESCE(p.status, ''))) AS status
     FROM ${T.PLAN} p
-    INNER JOIN ${T.JC} j ON j.pjobcardno = p.pjobcardno
-    WHERE j.approved = true
-      AND COALESCE(j.is_deleted, false) = false
+    INNER JOIN ${T.MJCNEW} j ON j.pjobcardno = p.pjobcardno
+    WHERE j.isapp = true
+      AND j.isdel = false
       AND p.pjobcardno = $1
       AND LOWER(TRIM(COALESCE(p.status, ''))) = 'running'`;
   if (mac > 0) {

@@ -85,8 +85,8 @@ async function itemsByJc(jobCards = []) {
   if (!nos.length) return map;
 
   const rows = await dbQuery(
-    `SELECT pjobcardno, itemdcode FROM ${T.JC}
-      WHERE COALESCE(is_deleted, false) = false
+    `SELECT pjobcardno, itemdcode FROM ${T.MJCNEW}
+      WHERE isdel = false
         AND UPPER(TRIM(pjobcardno)) = ANY($1::text[])`,
     [nos]
   );

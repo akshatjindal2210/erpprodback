@@ -60,12 +60,14 @@ export function primeStatusOf(row) {
 
 /* ───────────────────────── Scope ───────────────────────── */
 
-/** Shortage on an authorized job card (ims_shortage.docno = jc.docno). */
+/** Shortage on an authorized job card (ims_shortage.docno → prod_jc.docno → mjcnew). */
 export function shortageOnAuthorizedJobCardSql(alias = "s", jcseriescode = JC_SERIES.JC) {
   return `EXISTS (
-    SELECT 1 FROM ${PRODUCTION_TABLES.JC} jc
-    WHERE jc.is_deleted = false AND jc.jcseriescode = ${Number(jcseriescode) || JC_SERIES.JC} AND jc.approved = true
-      AND ${alias}.docno = jc.docno
+    SELECT 1 FROM ${PRODUCTION_TABLES.JC} a
+    INNER JOIN ${PRODUCTION_TABLES.MJCNEW} jc ON jc.docno = a.mjcdocno
+    WHERE a.isdel = false AND jc.isdel = false
+      AND jc.jcseriescode = ${Number(jcseriescode) || JC_SERIES.JC} AND jc.isapp = true
+      AND ${alias}.docno = a.docno
   )`;
 }
 
@@ -75,35 +77,38 @@ export function shortageOnAuthorizedJobCardSql(alias = "s", jcseriescode = JC_SE
  */
 export function shortageOnNumberedJobCardSql(alias = "s", jcseriescode = JC_SERIES.JC) {
   return `EXISTS (
-    SELECT 1 FROM ${PRODUCTION_TABLES.JC} jc
-    WHERE jc.is_deleted = false
+    SELECT 1 FROM ${PRODUCTION_TABLES.JC} a
+    INNER JOIN ${PRODUCTION_TABLES.MJCNEW} jc ON jc.docno = a.mjcdocno
+    WHERE a.isdel = false AND jc.isdel = false
       AND jc.jcseriescode = ${Number(jcseriescode) || JC_SERIES.JC}
-      AND ${alias}.docno = jc.docno
+      AND ${alias}.docno = a.docno
       AND NULLIF(TRIM(COALESCE(jc.pjobcardno, '')), '') IS NOT NULL
   )`;
 }
 
 /**
- * Prefer open stub (no pjobcardno) for Pending → New; else latest numbered JC.
- * Sets job_card_no only when pjobcardno exists (FE hides those from Pending).
+ * Prefer the item's draft (pending accept, no job card yet) for Pending → New; else latest job card.
+ * docno = draft accept docno (pending) or mjcnew docno. job_card_no only when pjobcardno exists (FE hides those from Pending).
  */
 export async function attachOpenJobCardNo(groups = [], jcseriescode = JC_SERIES.JC) {
   const primes = [...new Set(groups.map((g) => Number(g.prime_key || g.id)).filter(Boolean))];
   if (!primes.length) return;
   const rows = await dbQuery(
-    `SELECT DISTINCT ON (jc.itemdcode) jc.itemdcode, jc.docno, jc.pjobcardno, jc.jobcardno,
+    `SELECT DISTINCT ON (a.itemdcode) a.itemdcode, COALESCE(a.mjcdocno, a.docno) AS docno, jc.pjobcardno, jc.jobcardno,
             EXISTS (
               SELECT 1 FROM ${PRODUCTION_TABLES.PLAN} p WHERE p.pjobcardno = jc.pjobcardno
             ) AS jc_has_plan
-     FROM ${PRODUCTION_TABLES.JC} jc
-     WHERE jc.is_deleted = false AND jc.jcseriescode = $1 AND jc.itemdcode = ANY($2::int[])
+     FROM ${PRODUCTION_TABLES.JC} a
+     LEFT JOIN ${PRODUCTION_TABLES.MJCNEW} jc ON jc.docno = a.mjcdocno AND jc.isdel = false
+     WHERE a.isdel = false AND a.itemdcode = ANY($2::int[])
+       AND (a.mjcdocno IS NULL OR jc.jcseriescode = $1)
        AND EXISTS (
          SELECT 1 FROM ${IMS_TABLES.SHORTAGE} s
-         WHERE s.docno = jc.docno AND s.status = ${SHORTAGE_STATUS.ACCEPTED} AND COALESCE(s.is_deleted, false) = false
+         WHERE s.docno = a.docno AND s.status = ${SHORTAGE_STATUS.ACCEPTED} AND COALESCE(s.is_deleted, false) = false
        )
-     ORDER BY jc.itemdcode,
-       CASE WHEN NULLIF(TRIM(COALESCE(jc.pjobcardno, '')), '') IS NULL THEN 0 ELSE 1 END,
-       jc.docno DESC`,
+     ORDER BY a.itemdcode,
+       CASE WHEN a.mjcdocno IS NULL THEN 0 ELSE 1 END,
+       a.docno DESC`,
     [Number(jcseriescode) || JC_SERIES.JC, primes]
   );
   const byPrime = new Map((rows || []).map((r) => [Number(r.itemdcode), r]));
@@ -536,7 +541,7 @@ function rmRequiredKg(row) {
  * List API fields (FE only displays):
  *   rm_required_kg  — (gweight × qty) + 10% when rm === true; else null
  *   rm_available_kg — issuable store KG for that RM; else null
- *   rm_details      — [{ rm_item_code, rm_item_desc }] for the RM used; else []
+ *   rm_details      — [{ rm_item_code, rm_item_desc, qty_kg }] for the RM used, priority 1 first; else []
  */
 export async function attachRmRequiredAvailable(rows = []) {
   if (!rows.length) return;
@@ -586,7 +591,12 @@ export async function attachRmRequiredAvailable(rows = []) {
       const ids = idsByRow.get(row) || [];
       row.rm_details = ids.map((id) => {
         const rm = rmMap.get(canonicalCode(id));
-        return { rm_item_code: rm?.item_code || String(id), rm_item_desc: rm?.item_desc || null };
+        const kg = store[id];
+        return {
+          rm_item_code: rm?.item_code || String(id),
+          rm_item_desc: rm?.item_desc || null,
+          qty_kg: kg != null && Number.isFinite(Number(kg)) ? +Number(kg).toFixed(3) : null, // store KG of this RM
+        };
       });
       if (!ids.length || ids.some((id) => store[id] == null)) continue;
       row.rm_available_kg = +ids.reduce((sum, id) => sum + (Number(store[id]) || 0), 0).toFixed(3);

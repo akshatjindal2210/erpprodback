@@ -3,7 +3,7 @@
  *
  * | Prefix    | Module              | Tables        |
  * |-----------|---------------------|---------------|
- * | `/jc`     | Maintain Job Card   | prod_jc       |
+ * | `/jc`     | Maintain Job Card   | mjcnew, prod_jc |
  * | `/plan`   | Production Planning | prod_plan     |
  * | `/master` | Production masters  | (ERP helpers) |
  * | `/shortage`, `/tooling` | Shortage & tooling queues | ims_shortage, prod_jc |

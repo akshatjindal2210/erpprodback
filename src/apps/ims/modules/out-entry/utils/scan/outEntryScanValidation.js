@@ -2,6 +2,7 @@
  * Store Out — scan validation and draft/approved box linking.
  */
 
+import dbQuery from "../../../../../../config/db/db.js";
 import { findBoxesByNoUids } from "../../../box/models/box.model.js";
 import {
   applyOutEntryApprovedStock,
@@ -81,7 +82,27 @@ export async function validateOutEntryQcAreaScannedBoxes(scanned_boxes, hold_id,
   return null;
 }
 
-export async function validateOutEntryInventoryOutScannedBoxes(scanned_boxes, forOutUid = null) {
+/** Item of each box — same rule as the Inventory Out stock list (stock-in adjustment item, else packing item). */
+async function itemDcodeByBoxUid(uids) {
+  const rows = await dbQuery(
+    `SELECT b.box_no_uid,
+            CASE
+              WHEN b.sa_id IS NOT NULL AND b.sa_entry_type = 'stock_in' AND sa_adj.item_dcode IS NOT NULL
+                THEN sa_adj.item_dcode
+              ELSE dp.item_dcode
+            END::int AS itemdcode
+     FROM ims_box_table b
+     LEFT JOIN ims_dailyprod dp ON NULLIF(TRIM(b.packing_number::text), '') = NULLIF(TRIM(dp.doc_no::text), '')
+     LEFT JOIN ims_stock_adjustment sa_adj
+       ON b.sa_id = sa_adj.adjustment_id AND b.sa_entry_type = 'stock_in' AND sa_adj.is_deleted = false
+     WHERE b.is_deleted = false AND b.box_no_uid = ANY($1::text[])`,
+    [uids]
+  );
+  return new Map((rows || []).map((r) => [String(r.box_no_uid).trim(), Number(r.itemdcode) || null]));
+}
+
+/** `item_dcode` set → every box must be of that item (Inventory Out item lock). */
+export async function validateOutEntryInventoryOutScannedBoxes(scanned_boxes, forOutUid = null, { item_dcode = null } = {}) {
   const uids = [...new Set((scanned_boxes || []).map((u) => String(u).trim()).filter(Boolean))];
   if (!uids.length) return "Scan at least one box.";
   const rows = await findBoxesByNoUids(uids);
@@ -100,6 +121,14 @@ export async function validateOutEntryInventoryOutScannedBoxes(scanned_boxes, fo
   });
   if (blocked) {
     return isBoxOnQcHold(blocked) ? QC_HOLD_OUT_REJECT : "Some boxes are not in stock or cannot be removed.";
+  }
+  const item = Number(item_dcode);
+  if (item > 0) {
+    const itemOf = await itemDcodeByBoxUid(uids);
+    const other = uids.filter((u) => itemOf.get(u) !== item);
+    if (other.length) {
+      return `Only boxes of the selected item can be sent out. Other item: ${other.slice(0, 5).join(", ")}${other.length > 5 ? " …" : ""}`;
+    }
   }
   return null;
 }

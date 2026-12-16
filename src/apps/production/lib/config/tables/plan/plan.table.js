@@ -15,7 +15,7 @@ export async function createProdPlanTable() {
   await dbQuery(`
     CREATE TABLE IF NOT EXISTS ${T.PLAN} (
       docno         SERIAL PRIMARY KEY,
-      pjobcardno    VARCHAR(30) NOT NULL REFERENCES ${T.JC}(pjobcardno) ON DELETE CASCADE,
+      pjobcardno    VARCHAR(30) NOT NULL REFERENCES ${T.MJCNEW}(pjobcardno) ON DELETE CASCADE,
       proccode      INTEGER NOT NULL REFERENCES ${E.PROCESS_MASTER}(proccode),
       maccode       INTEGER REFERENCES ${E.MACHINE_MASTER}(maccode),
       stageno       INTEGER,

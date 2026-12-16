@@ -337,8 +337,8 @@ export function remarkMapFromBody(raw) {
   return map;
 }
 
-export async function loadRegisterList(approvedFilter) {
-  let data = await toCardRows(await findAllJobCards({ approved: approvedFilter }));
+export async function loadRegisterList(approvedFilter, dateOpts = {}) {
+  let data = await toCardRows(await findAllJobCards({ approved: approvedFilter, ...dateOpts }));
   for (const row of data) row.prime_key = row.prime_item_dcode ?? row.itemdcode;
   await attachRmWireFromPrimeProcess(data, { wireList: false });
   await attachRmRequiredAvailable(data);

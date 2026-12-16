@@ -54,10 +54,12 @@ async function enrichShortageRows(rows = []) {
     itemDescOut: "item_desc",
     maps: { itemMap },
   });
-  // Saved shortage grpname wins over IMS item master (user may override group on form).
+  // Saved shortage grpname wins over IMS item master; attach item weight for Weight (KG) column.
   return enriched.map((row, i) => {
     const saved = rows[i]?.grpname;
-    return saved != null && String(saved).trim() !== "" ? { ...row, grpname: String(saved).trim() } : row;
+    const next = { ...row, item_weight: itemMap.get(canonicalCode(row.itemdcode))?.weight ?? null };
+    if (saved != null && String(saved).trim() !== "") next.grpname = String(saved).trim();
+    return next;
   });
 }
 

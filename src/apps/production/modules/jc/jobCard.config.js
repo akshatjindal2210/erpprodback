@@ -3,12 +3,15 @@
  *   pjobcardno = formatPJobCardNo(jcseriescode, jobcardno)  e.g. JC-14130 · 2C-14129
  *   docno        = internal PK; JC_START = first docno when migrating old numbering
  *
- * Series (prod_jc.jcseriescode) — not a separate type column:
+ * Series (mjcnew.jcseriescode) — not a separate type column:
  *   30 = JC | 31 = 2C
  */
 export const JC_PREFIX = "JC-";
 export const JC_PAD = 6;
 export const JC_START = 1;
+
+/** Register list: when From/To empty and can_view_days is unlimited → last N days. */
+export const JC_REGISTER_DEFAULT_DAYS = 90;
 
 export const JC_SERIES = { JC: 30, TWO_C: 31 };
 export const JC_SERIES_DEFAULT = JC_SERIES.JC;
@@ -17,7 +20,7 @@ export const JC_SERIES_KEY = {
   [JC_SERIES.TWO_C]: "2c",
 };
 
-/** prod_jc.status_code ↔ status label (table shows status; logic uses status_code). */
+/** mjcnew.statuscode ↔ status label (API key status_code; table shows status, logic uses the code). */
 export const JOB_CARD_STATUS_CODE = {
   PENDING: 1,
   PLANNING: 2,

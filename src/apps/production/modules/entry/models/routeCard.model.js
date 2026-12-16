@@ -9,7 +9,7 @@ import { ENGINEERING_TABLES as E, PRODUCTION_TABLES as T, RMSTORE_TABLES as R } 
 const JC_KEY = (expr) => `UPPER(REGEXP_REPLACE(TRIM(COALESCE(${expr}, '')), '^JC[\\s\\-]*', '', 'i'))`;
 
 /**
- * prod_jc by job card number (normalized) or optional header docno.
+ * mjcnew by job card number (normalized) or optional header docno.
  * Scan path should pass `{ byDocno: false }` so a plain number is not mistaken for JC header docno.
  */
 export async function findJobCard(jcId, { byDocno = true } = {}) {
@@ -18,8 +18,8 @@ export async function findJobCard(jcId, { byDocno = true } = {}) {
   const docnoClause = byDocno ? ` OR docno::text = TRIM($1)` : "";
   const [row] = await dbQuery(
     `SELECT docno, pjobcardno, jobcardno, jobcarddt::text AS jobcarddt, itemdcode, planqty
-     FROM ${T.JC}
-     WHERE COALESCE(is_deleted, false) = false
+     FROM ${T.MJCNEW}
+     WHERE isdel = false
        AND (${JC_KEY("pjobcardno")} = ${JC_KEY("$1")}${docnoClause})
      LIMIT 1`,
     [id]
@@ -52,7 +52,7 @@ export async function findMachinePlanJcs(maccode) {
   const rows = await dbQuery(
     `SELECT p.pjobcardno
      FROM ${T.PLAN} p
-     INNER JOIN ${T.JC} j ON j.pjobcardno = p.pjobcardno AND COALESCE(j.is_deleted, false) = false
+     INNER JOIN ${T.MJCNEW} j ON j.pjobcardno = p.pjobcardno AND j.isdel = false
      WHERE p.maccode = $1
      GROUP BY p.pjobcardno, j.docno
      ORDER BY MAX(COALESCE(p.actend, p.actstart, p.datee)) DESC NULLS LAST, j.docno DESC`,

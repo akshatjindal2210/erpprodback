@@ -64,10 +64,10 @@ export async function machineLiveLoadByIds(machineIds = []) {
             ), 0)::int AS shifts,
             ROUND((COALESCE(SUM(COALESCE(p.setupmin, 0) + COALESCE(p.runmin, 0)), 0)::numeric / 60), 1)::float AS hours
      FROM ${T.PLAN} p
-     INNER JOIN ${T.JC} j
+     INNER JOIN ${T.MJCNEW} j
        ON j.pjobcardno = p.pjobcardno
-      AND j.approved = true
-      AND COALESCE(j.is_deleted, false) = false
+      AND j.isapp = true
+      AND j.isdel = false
      WHERE p.maccode = ANY($1::int[])
        AND p.status = ANY($2::text[])
      GROUP BY p.maccode`,
