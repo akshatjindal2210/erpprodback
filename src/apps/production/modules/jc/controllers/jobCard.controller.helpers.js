@@ -187,7 +187,7 @@ export function assertUsable(ids, rows, usedIds) {
   const missing = ids.filter((id) => !isProductionScopeRow(byId.get(id)));
   if (missing.length) throw httpError(400, `Shortage entry not found: ${idList(missing)}.`);
 
-  const notApproved = rows.filter((r) => Number(r.status) !== SHORTAGE_STATUS.ACCEPTED).map((r) => r.id);
+  const notApproved = rows.filter((r) => Number(r.statuscode) !== SHORTAGE_STATUS.ACCEPTED).map((r) => r.id);
   if (notApproved.length) {
     throw httpError(
       400,
@@ -552,7 +552,9 @@ export async function prepareJobCardUpdate(req, existing) {
     fields.approved_at = new Date();
   }
 
-  if (Object.keys(fields).length || softOpsChange || hasBusinessChanges || statusOverrides.size || nextPlan !== undefined) {
+  // Approve / un-approve alone only sets the approval columns — edit audit (updated_*) is for real changes.
+  const editedFields = Object.keys(fields).some((k) => !k.startsWith("approved"));
+  if (editedFields || softOpsChange || hasBusinessChanges || statusOverrides.size || planChanged) {
     fields.updated_by = userName;
     fields.updated_at = new Date();
   }

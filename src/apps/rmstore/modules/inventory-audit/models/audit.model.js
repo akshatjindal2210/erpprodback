@@ -205,7 +205,7 @@ export const updateAudit = async (fields = {}, filters = {}, { client = null } =
       }
     }
 
-    for (const [locKey, activeLoc] of activeByLocation) {
+    for (const locKey of activeByLocation.keys()) {
       if (!newLocationKeys.has(locKey)) {
         if (hasCloneForLocation.has(locKey)) continue;
         await run(
@@ -802,15 +802,13 @@ async function recordLocationScoreFromComparison(audit_id, loc, comparison, { cl
   });
 }
 
-const buildDifferenceRow = buildCoilReportRow;
-
 export const getAuditComparisonReport = async (audit_id, { locationId = null } = {}) => {
   const audit = await findAudit({ audit_id });
   if (!audit) return null;
 
   const locations = [];
   const allDifferenceRows = [];
-  const enrichCtx = null; const enrichOpts = null;
+  const enrichCtx = null;
 
   for (const loc of audit.locations || []) {
     if (loc.is_active === false) continue;
@@ -934,8 +932,6 @@ export const applyAuditComparisonAdjustment = async (
 
   const report = await getAuditComparisonReport(audit_id, { locationId });
   if (!report?.locations?.length) throw new Error("No locations to adjust");
-
-  const coilAuditBy = userName != null && String(userName).trim() !== "" ? String(userName).trim() : null;
 
   const summary = {
     missing_coils: 0,

@@ -24,7 +24,7 @@ const APP_TABLE_PREFIX = {
   home: [],
   rmstore: ["rmstore_"],
   hrms: ["hrms_"],
-  purchase: ["purchase_"],
+  purchase: ["pur_"],
   production: ["prod_"],
   engineering: ["eng_"],
 };
@@ -52,7 +52,7 @@ function modulesFromQuery(rawSql = "") {
       modules.add(TABLE_MODULE_OVERRIDES[table]);
       continue;
     }
-    const stem = table.replace(/^(ims_|mst_|task_|rmstore_|hrms_|purchase_|production_)/, "");
+    const stem = table.replace(/^(ims_|mst_|task_|rmstore_|hrms_|pur_|production_)/, "");
     modules.add(stem);
     if (stem.endsWith("s")) modules.add(stem.slice(0, -1));
   }

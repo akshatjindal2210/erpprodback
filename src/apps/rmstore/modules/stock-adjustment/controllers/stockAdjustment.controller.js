@@ -644,7 +644,6 @@ export const updateAdjustmentCtrl = async (req, res) => {
         const qtyAutoCalc = await getMrnCoilQtyAutoCalc();
         const coilQtys = resolveAddCoilQtys(req.body, n, { qtyAutoCalc, qtyEditable: true });
         if (coilQtys?.length) {
-          const receiptQty = roundSaQty(req.body?.it_recp_qty ?? req.body?.mrn_receipt_qty);
           const total =
             roundSaQty(req.body?.qty ?? req.body?.total_qty) ||
             coilQtys.reduce((s, q) => s + q, 0);

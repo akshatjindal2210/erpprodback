@@ -83,7 +83,7 @@ Rows and physical files are never deleted.
 
 ```sql
 -- files on a record
-SELECT doc_files FROM rmstore_in_process_request WHERE ipr_uid = 123;  -- multi
+SELECT docfile FROM rmstore_in_process_request WHERE docno = 123;  -- multi
 SELECT tc_file, rmtc_file FROM rmstore_mrn WHERE uid = '4130_1';       -- slots
 
 -- their rows (incl. replaced / removed)

@@ -29,3 +29,14 @@ export function normalizeShortageMonth(value, fallbackDate) {
 
   return pick(value) || pick(fallbackDate) || todayYmd();
 }
+
+/**
+ * true when a shortage month is before the current month (Old Month → violet row on the pages).
+ * Example (today Dec 2026): "2026-11-01" → true · "2026-12-01" → false
+ */
+export function isOldMonth(month) {
+  if (!month) return false;
+  let text = month;
+  if (month instanceof Date) text = month.toISOString();
+  return String(text).slice(0, 7) < todayYmd().slice(0, 7);
+}

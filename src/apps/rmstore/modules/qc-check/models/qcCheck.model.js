@@ -1,6 +1,6 @@
 import dbQuery from "../../../../../config/db/db.js";
 import { RMSTORE_TABLES as T } from "../../../../../config/db/dbTables.js";
-import { deactivateModuleDocuments } from "../../../../../lib/documents/index.js";
+import { deactivateModuleDocuments, enrichQcItemsWithDocuments } from "../../../../../lib/documents/index.js";
 import { COIL_QC_JOIN, COIL_QC_NOT_FINAL_COND } from "../../../lib/utils/coilQcStatusSql.js";
 import { qcPendingMrnCoilSql } from "../../../lib/utils/mrnPortalCoilSql.js";
 import { buildNaiveTimestampUpdateParts } from "../../../lib/utils/sqlTimestampUpdate.js";
@@ -674,10 +674,11 @@ export const findLiveQcCheckByCoil = async (coil_no_uid) => {
   return fallback ?? null;
 };
 
+/** Spec Master items only — extra specs (`extra: true`) are left out. */
 export const findQcCheckItems = async (qc_check_uid) => {
   const row = await findQcCheck(qc_check_uid);
   if (!row) return [];
-  const items = await withInspectionMethods(normalizeItems(row.items));
+  const items = await withInspectionMethods(normalizeItems(row.items).filter((it) => !isExtraSpec(it)));
   return items
     .map((it, idx) => ({
       ...it,
@@ -687,10 +688,9 @@ export const findQcCheckItems = async (qc_check_uid) => {
     .sort((a, b) => Number(a.sno || 0) - Number(b.sno || 0));
 };
 
-export const replaceQcCheckItems = async (qc_check_uid, items = []) => {
-  const id = Number(qc_check_uid);
-  if (!Number.isFinite(id)) return [];
-  const payload = (items || []).map((it, idx) => ({
+/** One spec line as stored in `items` — same shape for Spec Master and extra specs. */
+function toStoredItem(it, idx) {
+  return {
     spec_id: it.spec_id ?? null,
     sno: it.sno ?? idx + 1,
     type: it.type ?? null,
@@ -709,16 +709,61 @@ export const replaceQcCheckItems = async (qc_check_uid, items = []) => {
     document_note: it.document_note ?? null,
     document_id: it.document_id != null ? String(it.document_id).trim().toLowerCase() : null,
     result: it.result ?? null,
-  }));
+  };
+}
+
+export const replaceQcCheckItems = async (qc_check_uid, items = []) => {
+  const id = Number(qc_check_uid);
+  if (!Number.isFinite(id)) return [];
+  const payload = (items || []).map(toStoredItem);
   const [row] = await dbQuery(
     `UPDATE ${TABLE}
-     SET items = $2::jsonb
+     SET items = $2::jsonb || ${itemsWhereSql("x->>'extra' = 'true'")}
      WHERE qc_check_uid = $1 AND is_deleted = false
      RETURNING items`,
     [id, JSON.stringify(payload)]
   );
-  return normalizeItems(row?.items).map((it) => ({ ...it, qc_check_uid: id }));
+  return normalizeItems(row?.items).filter((it) => !isExtraSpec(it)).map((it) => ({ ...it, qc_check_uid: id }));
 };
+
+/** `items` elements matching `cond` (alias x) as a JSONB array. */
+function itemsWhereSql(cond) {
+  return `COALESCE((SELECT jsonb_agg(x) FROM jsonb_array_elements(COALESCE(items, '[]'::jsonb)) AS x WHERE ${cond}), '[]'::jsonb)`;
+}
+
+/** Replace only the extra specs in `items`; Spec Master items stay as they are. */
+export const replaceQcExtraSpecs = async (qc_check_uid, extras = [], updated_by = null) => {
+  const [row] = await dbQuery(
+    `UPDATE ${TABLE}
+     SET items = ${itemsWhereSql("COALESCE(x->>'extra', '') <> 'true'")} || $2::jsonb,
+         updated_by = $3,
+         updated_at = NOW()
+     WHERE qc_check_uid = $1 AND is_deleted = false
+     RETURNING items`,
+    [Number(qc_check_uid), JSON.stringify(extras.map((spec, idx) => ({ ...toStoredItem(spec, idx), extra: true }))), updated_by]
+  );
+  return row ?? null;
+};
+
+/**
+ * Spec Master items + extra specs, with documents filled in.
+ * Enriched together so an extra spec's file is never given to a Spec Master line.
+ */
+export const findQcItemsWithDocuments = async (qc_check_uid) => {
+  const [check, items] = await Promise.all([findQcCheck(qc_check_uid), findQcCheckItems(qc_check_uid)]);
+  const extras = extraSpecsOf(check);
+  const all = await enrichQcItemsWithDocuments(QC_DOCS_MODULE, qc_check_uid, [...extras, ...items]);
+  return { items: all.slice(extras.length), extras: all.slice(0, extras.length) };
+};
+
+/** Extra spec added after approval — stored in `items` with `extra: true`. */
+export const isExtraSpec = (spec) => spec?.extra === true;
+
+export const extraSpecsOf = (check) => normalizeItems(check?.items).filter(isExtraSpec);
+
+/** "Extra spec failed" — null when no extra spec failed. */
+export const extraSpecFailReason = (check) =>
+  extraSpecsOf(check).some((spec) => spec.result === "fail") ? "Extra spec failed" : null;
 
 export const stampQcInspectionStartIfEmpty = async (qc_check_uid, inspected_by = null) => {
   const id = Number(qc_check_uid);

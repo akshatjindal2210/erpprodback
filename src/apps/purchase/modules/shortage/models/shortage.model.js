@@ -1,20 +1,20 @@
 import dbQuery from "../../../../../config/db/db.js";
 import { IMS_TABLES as T } from "../../../../../config/db/dbTables.js";
-import { SHORTAGE_STATUS, appendRemark, remarksForDb } from "../../../../ims/modules/shortage/shortageStatus.js";
+import { SHORTAGE_STATUS, approvedFilterSql, openOnlySql, appendRemark, remarksForDb, shortageStatusText } from "../../../../ims/modules/shortage/shortageStatus.js";
 
 /**
  * Purchase Shortage — DB layer. Uses the existing ims_shortage table (no new tables).
  */
 
-const ALLOWED_FILTER_FIELDS = [ "id", "itemdcode", "type", "types", "approved", "status", "month", "grpname", "from_date", "to_date" ];
+const ALLOWED_FILTER_FIELDS = [ "id", "itemdcode", "type", "types", "approved", "open_only", "statuscode", "status", "month", "grpname", "from_date", "to_date" ];
 
-const ALLOWED_SORT_FIELDS = [ "id", "itemdcode", "itemcode", "grpname", "type", "qty", "month", "approved", "status", "created_at", "updated_at" ];
+const ALLOWED_SORT_FIELDS = [ "id", "itemdcode", "itemcode", "grpname", "type", "qty", "month", "statuscode", "status", "created_at", "updated_at" ];
 
-const ALLOWED_UPDATE_FIELDS = [ "itemdcode", "itemcode", "grpname", "type", "qty", "month", "remarks", "status", "approved", "approved_by", "approved_at", "updated_by", "updated_at" ];
+const ALLOWED_UPDATE_FIELDS = [ "itemdcode", "itemcode", "grpname", "type", "qty", "month", "remarks", "status", "statuscode", "approved_by", "approved_at", "updated_by", "updated_at" ];
 
 /** Audit cols store user name snapshot (not live user id). */
 const DEFAULT_FIELDS = [ "s.id", "s.itemdcode", "s.itemcode", "s.grpname", "s.type", "s.qty", "s.month", "s.remarks",
-  "s.status", "s.approved", "s.approved_by", "s.approved_at", "s.created_by", "s.created_at", "s.updated_by", "s.updated_at", "s.deleted_by", "s.deleted_at",
+  "s.status", "s.statuscode", "s.approved_by", "s.approved_at", "s.created_by", "s.created_at", "s.updated_by", "s.updated_at", "s.deleted_by", "s.deleted_at",
   "s.created_by AS created_by_name", "s.updated_by AS updated_by_name", "s.approved_by AS approved_by_name", "s.deleted_by AS deleted_by_name",
 ];
 
@@ -46,6 +46,19 @@ export const findShortages = async (options = {}) => {
 
     // NORMAL FILTERS (SAFE)
     if (!ALLOWED_FILTER_FIELDS.includes(key)) continue;
+
+    // Default view: open entries only (not Complete), e.g. "s.statuscode <> 5"
+    if (key === "open_only") {
+      const sql = openOnlySql(val, "s");
+      if (sql) conditions.push(sql);
+      continue;
+    }
+
+    // "approved" is not a column any more — read it from statuscode (see approvedFilterSql)
+    if (key === "approved") {
+      conditions.push(approvedFilterSql(val, "s"));
+      continue;
+    }
 
     if (key === "grpname") {
       const needle = String(val).trim();
@@ -151,17 +164,15 @@ export const insertShortage = async (data) => {
     qty,
     month,
     remarks = null,
-    status = null,
-    approved = false,
     approved_by = null,
     approved_at = null,
     created_by,
   } = data;
 
-  const isApproved = Boolean(approved);
-  const statusCode = Number.isFinite(Number(status))
-    ? Number(status)
-    : (isApproved ? SHORTAGE_STATUS.APPROVED : SHORTAGE_STATUS.PENDING);
+  // No statuscode given → pending (0)
+  let statusCode = SHORTAGE_STATUS.PENDING;
+  if (data.statuscode != null) statusCode = Number(data.statuscode);
+
   const text = remarks == null ? "" : String(remarks).trim();
   const remarksArr = Array.isArray(remarks)
     ? remarksForDb(remarks)
@@ -169,8 +180,8 @@ export const insertShortage = async (data) => {
 
   const [row] = await dbQuery(
     `INSERT INTO ${T.SHORTAGE}
-       (itemdcode, itemcode, grpname, type, qty, month, remarks, status,
-        approved, approved_by, approved_at, created_by)
+       (itemdcode, itemcode, grpname, type, qty, month, remarks, status, statuscode,
+        approved_by, approved_at, created_by)
      VALUES ($1, $2, $3, $4, $5, $6::date, $7::jsonb, $8, $9, $10, $11, $12)
      RETURNING *`,
     [
@@ -181,8 +192,8 @@ export const insertShortage = async (data) => {
       qty,
       month,
       JSON.stringify(remarksArr),
+      shortageStatusText(statusCode),
       statusCode,
-      isApproved,
       approved_by,
       approved_at,
       created_by,

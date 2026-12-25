@@ -1,7 +1,7 @@
 import dbQuery, { withTransaction } from "../../../../../config/db/db.js";
 import { IMS_TABLES as IT, RMSTORE_TABLES as T } from "../../../../../config/db/dbTables.js";
-import { hasCoilJourneyFilter, appendCoilJourneyCondition } from "../../../lib/utils/logJourneyFilter.js";
-import { formatCoilNoUid, formatStockAdjustmentCoilUid, sqlStickerUidEquals } from "../../../lib/coilUidFormat.js";
+import { hasCoilJourneyFilter, appendCoilJourneyCondition, coilReassignMatchSql } from "../../../lib/utils/logJourneyFilter.js";
+import { formatStockAdjustmentCoilUid, sqlStickerUidEquals } from "../../../lib/coilUidFormat.js";
 import { parseCoilNoUidMeta, resolveSerialNoForUid } from "../../../lib/coilUidHelpers.js";
 import { COIL_QC_JOIN, COIL_QC_PASSED_COND, COIL_QC_STATUS_EXPR } from "../../../lib/utils/coilQcStatusSql.js";
 import { COIL_REJECTION_JOIN, COIL_REJECTION_SELECT } from "../../../lib/utils/coilRejectionSql.js";
@@ -9,12 +9,11 @@ import { coilAreaEligibleSql, coilAreaPhysicalStatusSql, iprRejectedCoilSql, por
 import { COIL_TX_TYPES } from "../../../lib/constants/coilTransactionTypes.js";
 import { roundCoilQty } from "../../../lib/utils/coilQtySplit.js";
 import { isIssuedToShopFloor, isSaMinusWriteOff } from "../../../lib/utils/saMinusInventory.js";
-import { findIssueRequestRegisterMetaByCoilUids, findIssueRequestRegisterMetaByPjobcardnos } from "../../issue-request/models/issueRequestJobCard.model.js";
-import { findProductionJcMetaByPjobcardnos, mergePendingJcDisplayMeta, productionJcMetaKey } from "../../production/utils/erpItems.js";
-
+import { findProductionJcMetaByPjobcardnos, productionJcMetaKey } from "../../production/utils/erpItems.js";
+import { IPR_LINES_SQL } from "../../in-process-request/models/iprLegacySql.js";
 const TABLE = T.COIL_TABLE;
 const OUT_ENTRY = T.OUT_ENTRY;
-const IPR_TABLE = T.IN_PROCESS_REQUEST;
+const IPR = IPR_LINES_SQL;
 const COIL_HEAT_NO_SQL = `COALESCE(NULLIF(TRIM(m.heat_no), ''), NULLIF(TRIM(m.coil_no), ''))`;
 /** sticker_status + legacy boolean aliases for downstream JS (QC / issue eligibility). */
 const COIL_MRN_STICKER_SELECT = `m.sticker_status, (LOWER(TRIM(COALESCE(m.sticker_status, ''))) IN ('generate', 'approved')) AS sticker_generated, (LOWER(TRIM(COALESCE(m.sticker_status, ''))) = 'approved') AS sticker_approved`;
@@ -126,32 +125,16 @@ export function enrichCoilJobCardDisplay(row) {
     .filter((h) => h.source_jc && h.target_jc);
 
   if (history.length) {
-    const assignments = [];
-    for (const hop of history) {
-      if (hop.source_jc && hop.consumed_qty > 0) {
-        assignments.push({
-          pjobcardno: hop.source_jc,
-          macname: hop.source_mac || null,
-          qty: hop.consumed_qty,
-          kind: "consumed",
-        });
-      }
-    }
+    // Every hop's source JC is listed, even with 0 consumed — otherwise middle JCs of a chain vanish.
+    const assignments = history.map((hop) => ({
+      pjobcardno: hop.source_jc,
+      macname: hop.source_mac || null,
+      qty: hop.consumed_qty,
+      kind: "consumed",
+    }));
     const last = history[history.length - 1];
     const target = last.target_jc;
     const balance = liveShopFloorBalanceQty(base, last.balance_qty);
-    const firstHop = history[0];
-    if (firstHop?.source_jc && target && firstHop.source_jc.toUpperCase() !== target.toUpperCase() && balance > 0) {
-      const hasSource = assignments.some((a) => a.kind === "consumed" && a.pjobcardno === firstHop.source_jc);
-      if (!hasSource) {
-        assignments.unshift({
-          pjobcardno: firstHop.source_jc,
-          macname: firstHop.source_mac || null,
-          qty: 0,
-          kind: "consumed",
-        });
-      }
-    }
     if (target && balance > 0) {
       assignments.push({
         pjobcardno: target,
@@ -281,91 +264,50 @@ export function resolveEffectiveShopFloorLockAssignment(row, reassignHops = null
   };
 }
 
-/**
- * Batch-load approved reassign IPR hops for shop-floor coils.
- * Prefer this over relying solely on SQL jsonb_agg — slim coils omit consumed_qty.
- */
+/** Batch-load approved reassign hops (one IPR row per coil per reassign) for shop-floor / consumed coils. */
 export async function loadReassignHistoryByCoilUids(coilNoUids = []) {
   const uids = [...new Set((coilNoUids || []).map((u) => String(u || "").trim()).filter(Boolean))];
   const empty = new Map();
   if (!uids.length) return empty;
 
   const rows = await dbQuery(
-    `SELECT
-       ipr.ipr_uid,
-       ipr.reassign_jc AS reassign_jc_json,
-       ipr.coils,
-       COALESCE(ipr.approved_at, ipr.updated_at, ipr.created_at) AS sort_at
-     FROM ${IPR_TABLE} ipr
-     WHERE ipr.is_deleted = false
-       AND COALESCE(ipr.approved, false) = true
-       AND (
-         ipr.type = 'reassign'
-         OR NULLIF(TRIM(COALESCE(ipr.reassign_jc->>'pjobcardno', '')), '') IS NOT NULL
-       )
-       AND EXISTS (
-         SELECT 1
-         FROM jsonb_array_elements(
-           CASE WHEN jsonb_typeof(ipr.coils) = 'array' THEN ipr.coils ELSE '[]'::jsonb END
-         ) AS line
-         WHERE LOWER(TRIM(line->>'coil_no_uid')) = ANY($1::text[])
-       )
-     ORDER BY COALESCE(ipr.approved_at, ipr.updated_at, ipr.created_at) ASC NULLS LAST, ipr.ipr_uid ASC`,
-    [uids.map((u) => u.toLowerCase())]
+    `SELECT x.docno, x.coilno, x.jc, x.machine, x.rjc, x.qty_receive, x.qty_consume,
+            COALESCE(x.datea, x.datee, x.datec) AS sort_at
+     FROM ${IPR} x
+     WHERE x.isdel = false
+       AND COALESCE(x.isapp, false) = true
+       AND x.type = 'reassign'
+       AND NULLIF(TRIM(x.jc), '') IS NOT NULL
+       AND NULLIF(TRIM(x.rjc), '') IS NOT NULL
+       AND x.coilno = ANY($1::text[])
+     ORDER BY sort_at ASC NULLS LAST, x.docno ASC`,
+    [uids]
   );
 
-  const uidSet = new Set(uids.map((u) => u.toLowerCase()));
   const byCoil = new Map();
   const jcNos = new Set();
 
   for (const row of rows || []) {
-    const reassignJc = row.reassign_jc_json;
-    const targetJc = String(
-      (reassignJc && typeof reassignJc === "object" && !Array.isArray(reassignJc)
-        ? reassignJc.pjobcardno
-        : reassignJc) || ""
-    ).trim();
-    const iprTargetMac =
-      reassignJc && typeof reassignJc === "object" && !Array.isArray(reassignJc)
-        ? String(reassignJc.macname || "").trim() || null
-        : null;
-    if (!targetJc) continue;
-    const coils = Array.isArray(row.coils)
-      ? row.coils
-      : typeof row.coils === "string"
-        ? (() => {
-            try {
-              const p = JSON.parse(row.coils);
-              return Array.isArray(p) ? p : [];
-            } catch {
-              return [];
-            }
-          })()
-        : [];
-
-    for (const line of coils) {
-      const coilUid = String(line?.coil_no_uid || "").trim();
-      if (!coilUid || !uidSet.has(coilUid.toLowerCase())) continue;
-      const sourceJc = String(line?.pjobcardno || "").trim();
-      if (!sourceJc) continue;
-      const qtys = deriveIprLineQtys(line);
-      const hop = {
-        ipr_uid: row.ipr_uid,
-        source_jc: sourceJc,
-        target_jc: targetJc,
-        source_mac: String(line?.macname || "").trim() || null,
-        target_mac: iprTargetMac,
-        original_qty: qtys.original_qty,
-        consumed_qty: qtys.consumed_qty,
-        balance_qty: qtys.remaining_qty,
-        sort_at: row.sort_at,
-      };
-      jcNos.add(sourceJc);
-      jcNos.add(targetJc);
-      const key = coilUid.toLowerCase();
-      if (!byCoil.has(key)) byCoil.set(key, []);
-      byCoil.get(key).push(hop);
-    }
+    const sourceJc = String(row.jc).trim();
+    const targetJc = String(row.rjc).trim();
+    const original = Number(row.qty_receive) || 0;
+    const consumed = Number(row.qty_consume) || 0;
+    const hop = {
+      ipr_uid: row.docno,
+      source_jc: sourceJc,
+      target_jc: targetJc,
+      source_mac: String(row.machine || "").trim() || null,
+      target_mac: null,
+      original_qty: original,
+      consumed_qty: consumed,
+      balance_qty: Math.max(0, original - consumed),
+      sort_at: row.sort_at,
+    };
+    jcNos.add(sourceJc);
+    jcNos.add(targetJc);
+    const key = String(row.coilno).trim().toLowerCase();
+    if (!byCoil.has(key)) byCoil.set(key, []);
+    byCoil.get(key).push(hop);
   }
 
   const jcList = [...jcNos];
@@ -441,141 +383,6 @@ export async function enrichCoilsWithReassignHistory(rows = []) {
   });
 }
 
-/** True when shop-floor row is reassign balance (source JC consumed + target JC balance). */
-export function coilPendingReassignRef(row) {
-  const assignments = Array.isArray(row?.job_card_assignments) ? row.job_card_assignments : [];
-  if (!assignments.length) return false;
-  const balance = assignments.find((a) => a?.kind === "balance");
-  const consumed = assignments.find((a) => a?.kind === "consumed");
-  if (balance && consumed) {
-    const jcKey = (jc) => String(jc || "").replace(/^JC[\s\-]*/i, "").trim().toUpperCase();
-    const b = jcKey(balance.pjobcardno);
-    const c = jcKey(consumed.pjobcardno);
-    return Boolean(b && c && b !== c);
-  }
-  return assignments.length > 1 && Boolean(balance);
-}
-
-/** IPR Pending tab — minimal fields only (full coil row stays in Coils module). */
-export function slimPendingShopFloorRow(row) {
-  if (!row) return row;
-  let assignments = row.job_card_assignments;
-  if (Array.isArray(assignments) && assignments.length) {
-    assignments = assignments.map(({ pjobcardno, macname, qty, kind }) => ({
-      pjobcardno: pjobcardno ?? null,
-      macname: macname ?? null,
-      qty: qty ?? null,
-      kind: kind ?? null,
-    }));
-  }
-  return {
-    coil_uid: row.coil_uid ?? null,
-    coil_no_uid: row.coil_no_uid ?? null,
-    mrn_uid: row.mrn_uid ?? null,
-    mrn_no: row.mrn_no ?? null,
-    item_code: row.item_code ?? null,
-    item_desc: row.item_desc ?? null,
-    acc_code: row.acc_code ?? null,
-    acc_name: row.acc_name ?? null,
-    qty: row.qty ?? null,
-    heat_no: row.heat_no ?? null,
-    out_uid: row.out_uid ?? null,
-    shop_floor_at: row.shop_floor_at ?? null,
-    status: row.status ?? null,
-    location_id: row.location_id ?? null,
-    fg_item_code: row.fg_item_code ?? null,
-    fg_item_desc: row.fg_item_desc ?? null,
-    pending_rm_item_code: row.pending_rm_item_code ?? null,
-    pending_rm_item_desc: row.pending_rm_item_desc ?? null,
-    pending_jc_macname: row.pending_jc_macname ?? null,
-    pjobcardno: row.pjobcardno ?? null,
-    macname: row.macname ?? null,
-    current_assignment_pjobcardno: row.current_assignment_pjobcardno ?? row.pjobcardno ?? null,
-    current_assignment_macname: row.current_assignment_macname ?? row.macname ?? null,
-    reassign_target_pjobcardno: row.reassign_target_pjobcardno ?? null,
-    reassign_target_macname: row.reassign_target_macname ?? null,
-    job_card_assignments: assignments?.length ? assignments : null,
-    pending_reassign_ref: coilPendingReassignRef(row),
-  };
-}
-
-/** IPR Pending shop floor — FG/RM from Issue Request for the JC shown (target after reassign). */
-export async function enrichPendingShopFloorDisplay(rows = []) {
-  const list = Array.isArray(rows) ? rows.filter(Boolean) : [];
-  if (!list.length) return list;
-
-  const jcKey = (jc) => String(jc || "").replace(/^JC[\s\-]*/i, "").trim().toUpperCase();
-  const uids = list.map((r) => String(r.coil_no_uid || "").trim()).filter(Boolean);
-  const sourceIr = uids.length ? await findIssueRequestRegisterMetaByCoilUids(uids) : new Map();
-  const historyByUid = uids.length ? await loadReassignHistoryByCoilUids(uids) : new Map();
-
-  const pendingJcs = new Set();
-  for (const row of list) {
-    const key = String(row.coil_no_uid || "").trim().toLowerCase();
-    const issue = sourceIr.get(key);
-    const hops = historyByUid.get(key);
-    const last = hops?.[hops.length - 1];
-    const assignments = Array.isArray(row.job_card_assignments) ? row.job_card_assignments : [];
-    const balance = assignments.find((a) => a?.kind === "balance");
-    const tgt = String(balance?.pjobcardno || last?.target_jc || row.reassign_target_pjobcardno || "").trim();
-    const display = tgt || String(issue?.pjobcardno || row.pjobcardno || "").trim();
-    if (display) pendingJcs.add(display);
-  }
-  const jcList = [...pendingJcs];
-  const [irByJc, prodByJc] = await Promise.all([
-    jcList.length ? findIssueRequestRegisterMetaByPjobcardnos(jcList) : new Map(),
-    jcList.length ? findProductionJcMetaByPjobcardnos(jcList) : new Map(),
-  ]);
-
-  return list.map((row) => {
-    const key = String(row.coil_no_uid || "").trim().toLowerCase();
-    const issue = sourceIr.get(key);
-    const hops = historyByUid.get(key);
-    const last = hops?.length ? hops[hops.length - 1] : null;
-    const assignments = Array.isArray(row.job_card_assignments) ? row.job_card_assignments : [];
-    const balance = assignments.find((a) => a?.kind === "balance");
-    const targetJc = String(balance?.pjobcardno || last?.target_jc || row.reassign_target_pjobcardno || "").trim();
-    const displayJc = targetJc || String(issue?.pjobcardno || row.pjobcardno || "").trim();
-    const dKey = displayJc ? productionJcMetaKey(displayJc) : "";
-    const irJcMeta = dKey ? irByJc.get(dKey) : null;
-    const prodMeta = dKey ? prodByJc.get(dKey) : null;
-    const baseMeta = displayJc && jcKey(displayJc) === jcKey(issue?.pjobcardno) ? issue : null;
-    const irForMerge = targetJc ? irJcMeta : irJcMeta || baseMeta || issue;
-    /** FG/mac from JC; RM stays on coil row.item_code (do not overwrite from latest IR). */
-    const meta = mergePendingJcDisplayMeta(prodMeta, irForMerge);
-    // No reassign: Issue/Store Out mac. Reassign: keep meta (target JC). Fallback ERP/IR.
-    const pendingMac = String((!targetJc && issue?.macname) || meta?.macname || "").trim() || null;
-
-    const enriched = {
-      ...row,
-      fg_item_code: meta?.fg_item_code || row.fg_item_code || null,
-      fg_item_desc: meta?.fg_item_desc ?? row.fg_item_desc ?? null,
-      ...(pendingMac && displayJc ? { pending_jc_macname: pendingMac } : {}),
-      ...(displayJc
-        ? {
-            pjobcardno: displayJc,
-            macname: pendingMac || row.macname || null,
-            current_assignment_pjobcardno: displayJc,
-            current_assignment_macname: pendingMac || row.macname || null,
-          }
-        : {}),
-      ...(last?.target_jc || targetJc
-        ? {
-            reassign_target_pjobcardno: targetJc || last?.target_jc,
-            reassign_target_macname:
-              meta?.macname ||
-              balance?.macname ||
-              last?.target_mac ||
-              row.reassign_target_macname ||
-              null,
-          }
-        : {}),
-    };
-    enriched.pending_reassign_ref = coilPendingReassignRef(enriched);
-    return enriched;
-  });
-}
-
 export function coilIndexFromUidSql(alias = "c") {
   const col = alias ? `${alias}.coil_no_uid` : "coil_no_uid";
   return `NULLIF(regexp_replace(${col}, '^.*_', ''), '')::integer`;
@@ -612,29 +419,22 @@ LEFT JOIN LATERAL (
     CASE WHEN c.out_uid IS NOT NULL THEN COALESCE(o.approved_at, o.created_at) END AS shop_floor_at
   FROM (SELECT 1) AS gate
   LEFT JOIN LATERAL (
-    SELECT o.out_uid, o.issue_uid, o.pjobcardno, o.approved_at, o.created_at
-    FROM ${T.OUT_ENTRY} o
-    WHERE o.is_deleted = false
-      AND (
-        (c.out_uid IS NOT NULL AND o.out_uid = c.out_uid)
-        OR (
-          c.out_uid IS NULL
-          AND LOWER(COALESCE(c.status, 'active')) = 'consumed'
-          AND COALESCE(o.approved, false) = true
-          AND NULLIF(TRIM(o.pjobcardno), '') IS NOT NULL
-          AND EXISTS (
-            SELECT 1
-            FROM ${T.OUT_ENTRY_SCANNED_COIL} s
-            WHERE s.out_uid = o.out_uid
-              AND LOWER(TRIM(s.coil_no_uid)) = LOWER(TRIM(c.coil_no_uid))
-          )
-        )
-      )
-    ORDER BY
-      CASE WHEN c.out_uid IS NOT NULL AND o.out_uid = c.out_uid THEN 0 ELSE 1 END,
-      COALESCE(o.approved_at, o.created_at) DESC NULLS LAST,
-      o.out_uid DESC
-    LIMIT 1
+    (SELECT o.out_uid, o.issue_uid, o.pjobcardno, o.approved_at, o.created_at
+     FROM ${T.OUT_ENTRY} o
+     WHERE c.out_uid IS NOT NULL AND o.out_uid = c.out_uid AND o.is_deleted = false
+     LIMIT 1)
+    UNION ALL
+    (SELECT o.out_uid, o.issue_uid, o.pjobcardno, o.approved_at, o.created_at
+     FROM ${T.OUT_ENTRY_SCANNED_COIL} s
+     JOIN ${T.OUT_ENTRY} o ON o.out_uid = s.out_uid
+     WHERE c.out_uid IS NULL
+       AND LOWER(COALESCE(c.status, 'active')) = 'consumed'
+       AND s.coil_no_uid = c.coil_no_uid
+       AND o.is_deleted = false
+       AND COALESCE(o.approved, false) = true
+       AND NULLIF(TRIM(o.pjobcardno), '') IS NOT NULL
+     ORDER BY COALESCE(o.approved_at, o.created_at) DESC NULLS LAST, o.out_uid DESC
+     LIMIT 1)
   ) o ON TRUE
   LEFT JOIN LATERAL (
     SELECT jc.macname, jc.item_code, jc.item_desc
@@ -652,211 +452,25 @@ LEFT JOIN LATERAL (
   ) jc_ir ON TRUE
   LEFT JOIN LATERAL (
     SELECT
-      COALESCE(
-        NULLIF(TRIM(COALESCE(ipr.reassign_jc->>'pjobcardno', '')), ''),
-        NULLIF(TRIM(line->>'pjobcardno'), '')
-      ) AS pjobcardno,
-      NULLIF(TRIM(line->>'macname'), '') AS macname
-    FROM ${IPR_TABLE} ipr
-    CROSS JOIN LATERAL jsonb_array_elements(
-      CASE WHEN jsonb_typeof(ipr.coils) = 'array' THEN ipr.coils ELSE '[]'::jsonb END
-    ) AS line
+      COALESCE(NULLIF(TRIM(x.rjc), ''), NULLIF(TRIM(x.jc), '')) AS pjobcardno,
+      NULLIF(TRIM(x.machine), '') AS macname
+    FROM ${IPR} x
     WHERE LOWER(COALESCE(c.status, 'active')) = 'consumed'
-      AND ipr.is_deleted = false
-      AND ipr.type IN ('consume', 'reassign')
-      AND LOWER(TRIM(line->>'coil_no_uid')) = LOWER(TRIM(c.coil_no_uid))
-      AND (
-        NULLIF(TRIM(COALESCE(ipr.reassign_jc->>'pjobcardno', '')), '') IS NOT NULL
-        OR NULLIF(TRIM(line->>'pjobcardno'), '') IS NOT NULL
-      )
-      AND (c.ipr_uid IS NULL OR ipr.ipr_uid = c.ipr_uid)
+      AND x.isdel = false
+      AND x.coilno = c.coil_no_uid
+      AND x.type IN ('consume', 'balance', 'reassign')
+      AND COALESCE(NULLIF(TRIM(x.rjc), ''), NULLIF(TRIM(x.jc), '')) IS NOT NULL
+      AND (c.ipr_uid IS NULL OR x.docno = c.ipr_uid)
     ORDER BY
-      CASE WHEN c.ipr_uid IS NOT NULL AND ipr.ipr_uid = c.ipr_uid THEN 0 ELSE 1 END,
-      COALESCE(ipr.approved, false) DESC,
-      COALESCE(ipr.approved_at, ipr.updated_at, ipr.created_at) DESC NULLS LAST,
-      ipr.ipr_uid DESC
+      CASE WHEN x.docno = c.ipr_uid THEN 0 ELSE 1 END,
+      COALESCE(x.isapp, false) DESC,
+      COALESCE(x.datea, x.datee, x.datec) DESC NULLS LAST,
+      x.docno DESC
     LIMIT 1
   ) ipr_jc ON TRUE
   WHERE c.out_uid IS NOT NULL
      OR LOWER(COALESCE(c.status, 'active')) IN ('out', 'consumed')
 ) jc ON TRUE`;
-
-/** All approved reassign hops for shop-floor coil (chain) + latest scalars for FG enrich. */
-const COIL_REASSIGN_JOIN = `
-LEFT JOIN LATERAL (
-  SELECT
-    latest.reassign_ipr_uid,
-    latest.reassign_target_pjobcardno,
-    latest.reassign_target_macname,
-    latest.reassign_source_pjobcardno,
-    latest.reassign_source_macname,
-    latest.reassign_consumed_qty,
-    latest.reassign_balance_qty,
-    latest.reassign_original_qty,
-    hist.reassign_history
-  FROM (
-    SELECT
-      COALESCE(
-        jsonb_agg(
-          jsonb_build_object(
-            'ipr_uid', hops.ipr_uid,
-            'source_jc', hops.source_jc,
-            'target_jc', hops.target_jc,
-            'source_mac', hops.source_mac,
-            'target_mac', hops.target_mac,
-            'original_qty', hops.original_qty,
-            'consumed_qty', hops.consumed_qty,
-            'balance_qty', hops.balance_qty
-          )
-          ORDER BY hops.sort_at ASC NULLS LAST, hops.ipr_uid ASC
-        ),
-        '[]'::jsonb
-      ) AS reassign_history
-    FROM (
-      SELECT
-        ipr.ipr_uid,
-        NULLIF(TRIM(line->>'pjobcardno'), '') AS source_jc,
-        NULLIF(TRIM(COALESCE(ipr.reassign_jc->>'pjobcardno', '')), '') AS target_jc,
-        NULLIF(TRIM(jc_src.macname), '') AS source_mac,
-        NULLIF(TRIM(jc_tgt.macname), '') AS target_mac,
-        /* slimCoilForStorage omits consumed_qty — derive original - remaining */
-        COALESCE(
-          NULLIF(line->>'original_qty', '')::numeric,
-          NULLIF(line->>'qty', '')::numeric,
-          0
-        ) AS original_qty,
-        COALESCE(
-          NULLIF(line->>'consumed_qty', '')::numeric,
-          GREATEST(
-            0,
-            COALESCE(NULLIF(line->>'original_qty', '')::numeric, NULLIF(line->>'qty', '')::numeric, 0)
-            - COALESCE(
-              NULLIF(line->>'remaining_qty', '')::numeric,
-              NULLIF(line->>'qty', '')::numeric,
-              COALESCE(NULLIF(line->>'original_qty', '')::numeric, 0)
-            )
-          )
-        ) AS consumed_qty,
-        COALESCE(
-          NULLIF(line->>'remaining_qty', '')::numeric,
-          NULLIF(line->>'qty', '')::numeric,
-          c.qty
-        ) AS balance_qty,
-        COALESCE(ipr.approved_at, ipr.updated_at, ipr.created_at) AS sort_at
-      FROM ${IPR_TABLE} ipr
-      CROSS JOIN LATERAL jsonb_array_elements(
-        CASE WHEN jsonb_typeof(ipr.coils) = 'array' THEN ipr.coils ELSE '[]'::jsonb END
-      ) AS line
-      LEFT JOIN LATERAL (
-        SELECT jc.macname
-        FROM ${T.ISSUE_REQUEST_JOB_CARD} jc
-        WHERE jc.is_deleted = false
-          AND NULLIF(TRIM(line->>'pjobcardno'), '') IS NOT NULL
-          AND UPPER(REGEXP_REPLACE(TRIM(jc.pjobcardno), '^JC[[:space:]\\-]*', '', 'i'))
-            = UPPER(REGEXP_REPLACE(TRIM(line->>'pjobcardno'), '^JC[[:space:]\\-]*', '', 'i'))
-        ORDER BY jc.id DESC
-        LIMIT 1
-      ) jc_src ON TRUE
-      LEFT JOIN LATERAL (
-        SELECT jc.macname
-        FROM ${T.ISSUE_REQUEST_JOB_CARD} jc
-        WHERE jc.is_deleted = false
-          AND NULLIF(TRIM(COALESCE(ipr.reassign_jc->>'pjobcardno', '')), '') IS NOT NULL
-          AND UPPER(REGEXP_REPLACE(TRIM(jc.pjobcardno), '^JC[[:space:]\\-]*', '', 'i'))
-            = UPPER(REGEXP_REPLACE(TRIM(COALESCE(ipr.reassign_jc->>'pjobcardno', '')), '^JC[[:space:]\\-]*', '', 'i'))
-        ORDER BY jc.id DESC
-        LIMIT 1
-      ) jc_tgt ON TRUE
-      WHERE ipr.is_deleted = false
-        AND (
-          ipr.type = 'reassign'
-          OR NULLIF(TRIM(COALESCE(ipr.reassign_jc->>'pjobcardno', '')), '') IS NOT NULL
-        )
-        AND COALESCE(ipr.approved, false) = true
-        AND LOWER(TRIM(line->>'coil_no_uid')) = LOWER(TRIM(c.coil_no_uid))
-        AND LOWER(COALESCE(c.status, 'active')) IN ('out', 'consumed')
-        AND NULLIF(TRIM(line->>'pjobcardno'), '') IS NOT NULL
-        AND NULLIF(TRIM(COALESCE(ipr.reassign_jc->>'pjobcardno', '')), '') IS NOT NULL
-    ) hops
-  ) hist
-  LEFT JOIN LATERAL (
-    SELECT
-      hops.ipr_uid AS reassign_ipr_uid,
-      hops.target_jc AS reassign_target_pjobcardno,
-      hops.target_mac AS reassign_target_macname,
-      hops.source_jc AS reassign_source_pjobcardno,
-      hops.source_mac AS reassign_source_macname,
-      hops.consumed_qty AS reassign_consumed_qty,
-      hops.balance_qty AS reassign_balance_qty,
-      hops.original_qty AS reassign_original_qty
-    FROM (
-      SELECT
-        ipr.ipr_uid,
-        NULLIF(TRIM(line->>'pjobcardno'), '') AS source_jc,
-        NULLIF(TRIM(COALESCE(ipr.reassign_jc->>'pjobcardno', '')), '') AS target_jc,
-        NULLIF(TRIM(jc_src.macname), '') AS source_mac,
-        NULLIF(TRIM(jc_tgt.macname), '') AS target_mac,
-        COALESCE(
-          NULLIF(line->>'original_qty', '')::numeric,
-          NULLIF(line->>'qty', '')::numeric,
-          0
-        ) AS original_qty,
-        COALESCE(
-          NULLIF(line->>'consumed_qty', '')::numeric,
-          GREATEST(
-            0,
-            COALESCE(NULLIF(line->>'original_qty', '')::numeric, NULLIF(line->>'qty', '')::numeric, 0)
-            - COALESCE(
-              NULLIF(line->>'remaining_qty', '')::numeric,
-              NULLIF(line->>'qty', '')::numeric,
-              COALESCE(NULLIF(line->>'original_qty', '')::numeric, 0)
-            )
-          )
-        ) AS consumed_qty,
-        COALESCE(
-          NULLIF(line->>'remaining_qty', '')::numeric,
-          NULLIF(line->>'qty', '')::numeric,
-          c.qty
-        ) AS balance_qty
-      FROM ${IPR_TABLE} ipr
-      CROSS JOIN LATERAL jsonb_array_elements(
-        CASE WHEN jsonb_typeof(ipr.coils) = 'array' THEN ipr.coils ELSE '[]'::jsonb END
-      ) AS line
-      LEFT JOIN LATERAL (
-        SELECT jc.macname
-        FROM ${T.ISSUE_REQUEST_JOB_CARD} jc
-        WHERE jc.is_deleted = false
-          AND NULLIF(TRIM(line->>'pjobcardno'), '') IS NOT NULL
-          AND UPPER(REGEXP_REPLACE(TRIM(jc.pjobcardno), '^JC[[:space:]\\-]*', '', 'i'))
-            = UPPER(REGEXP_REPLACE(TRIM(line->>'pjobcardno'), '^JC[[:space:]\\-]*', '', 'i'))
-        ORDER BY jc.id DESC
-        LIMIT 1
-      ) jc_src ON TRUE
-      LEFT JOIN LATERAL (
-        SELECT jc.macname
-        FROM ${T.ISSUE_REQUEST_JOB_CARD} jc
-        WHERE jc.is_deleted = false
-          AND NULLIF(TRIM(COALESCE(ipr.reassign_jc->>'pjobcardno', '')), '') IS NOT NULL
-          AND UPPER(REGEXP_REPLACE(TRIM(jc.pjobcardno), '^JC[[:space:]\\-]*', '', 'i'))
-            = UPPER(REGEXP_REPLACE(TRIM(COALESCE(ipr.reassign_jc->>'pjobcardno', '')), '^JC[[:space:]\\-]*', '', 'i'))
-        ORDER BY jc.id DESC
-        LIMIT 1
-      ) jc_tgt ON TRUE
-      WHERE ipr.is_deleted = false
-        AND (
-          ipr.type = 'reassign'
-          OR NULLIF(TRIM(COALESCE(ipr.reassign_jc->>'pjobcardno', '')), '') IS NOT NULL
-        )
-        AND COALESCE(ipr.approved, false) = true
-        AND LOWER(TRIM(line->>'coil_no_uid')) = LOWER(TRIM(c.coil_no_uid))
-        AND LOWER(COALESCE(c.status, 'active')) IN ('out', 'consumed')
-        AND NULLIF(TRIM(line->>'pjobcardno'), '') IS NOT NULL
-        AND NULLIF(TRIM(COALESCE(ipr.reassign_jc->>'pjobcardno', '')), '') IS NOT NULL
-      ORDER BY COALESCE(ipr.approved_at, ipr.updated_at, ipr.created_at) DESC NULLS LAST, ipr.ipr_uid DESC
-      LIMIT 1
-    ) hops
-  ) latest ON TRUE
-) ipr_r ON TRUE`;
 
 /** Shared SOURCE label for list/group queries (alias = coil table alias). */
 export function coilSourceSql(alias = "c") {
@@ -900,23 +514,13 @@ async function fetchCoilsWithMrnDetails(coilNoUids = []) {
   const uids = (coilNoUids || []).map((uid) => String(uid || "").trim()).filter(Boolean);
   if (!uids.length) return [];
   const rows = await dbQuery(
-    `SELECT ${COIL_DETAIL_SELECT},
-            ipr_r.reassign_ipr_uid,
-            ipr_r.reassign_target_pjobcardno,
-            ipr_r.reassign_target_macname,
-            ipr_r.reassign_source_pjobcardno,
-            ipr_r.reassign_source_macname,
-            ipr_r.reassign_consumed_qty,
-            ipr_r.reassign_balance_qty,
-            ipr_r.reassign_original_qty,
-            ipr_r.reassign_history
+    `SELECT ${COIL_DETAIL_SELECT}
      FROM ${TABLE} c
      ${COIL_MRN_JOIN}
      ${COIL_SA_BILL_JOIN}
      ${COIL_QC_JOIN}
      ${COIL_REJECTION_JOIN}
      ${COIL_JOB_CARD_JOIN}
-     ${COIL_REASSIGN_JOIN}
      WHERE c.coil_no_uid = ANY($1::text[])
      ORDER BY c.created_at ASC`,
     [uids]
@@ -981,18 +585,12 @@ export const findCoils = async (options = {}) => {
   /** IPR Pending only — hide coils already queued in Store In Pending (do not affect PE/Coils list). */
   if (filters.exclude_pending_store_in === true || filters.exclude_pending_store_in === "true") {
     conditions.push(`NOT EXISTS (
-      SELECT 1 FROM ${IPR_TABLE} r
-      WHERE r.is_deleted = false
-        AND COALESCE(r.approved, false) = true
+      SELECT 1 FROM ${IPR} r
+      WHERE r.isdel = false
+        AND COALESCE(r.isapp, false) = true
         AND r.stage = 'pending_store_in'
-        AND r.type IN ('consume', 'return', 'reject_coil', 'reject_lot', 'coil', 'lot')
-        AND EXISTS (
-          SELECT 1
-          FROM jsonb_array_elements(
-            CASE WHEN jsonb_typeof(r.coils) = 'array' THEN r.coils ELSE '[]'::jsonb END
-          ) elem
-          WHERE lower(trim(elem->>'coil_no_uid')) = lower(trim(c.coil_no_uid))
-        )
+        AND r.type IN ('consume', 'balance', 'return', 'reject_coil', 'reject_lot')
+        AND r.coilno = c.coil_no_uid
     )`);
   }
 
@@ -1137,8 +735,6 @@ export const findCoils = async (options = {}) => {
     const term = `%${search}%`;
     values.push(term);
     const idx = i++;
-    const pendingJcSearch = `COALESCE(NULLIF(TRIM(ipr_r.reassign_target_pjobcardno), ''), NULLIF(TRIM(jc.pjobcardno), ''))`;
-    const pendingMacSearch = `COALESCE(NULLIF(TRIM(ipr_r.reassign_target_macname), ''), NULLIF(TRIM(jc.macname), ''))`;
     conditions.push(`(
       c.coil_uid::text ILIKE $${idx} OR
       c.coil_no_uid ILIKE $${idx} OR
@@ -1147,8 +743,9 @@ export const findCoils = async (options = {}) => {
       COALESCE(m.item_code,'') ILIKE $${idx} OR
       COALESCE(m.item_desc,'') ILIKE $${idx} OR
       m.mrn_no::text ILIKE $${idx} OR
-      ${pendingJcSearch} ILIKE $${idx} OR
-      ${pendingMacSearch} ILIKE $${idx}
+      COALESCE(jc.pjobcardno, '') ILIKE $${idx} OR
+      COALESCE(jc.macname, '') ILIKE $${idx} OR
+      ${coilReassignMatchSql(`$${idx}`)}
     )`);
   }
 
@@ -1159,7 +756,7 @@ export const findCoils = async (options = {}) => {
   let total = 0;
   if (!skipCount) {
     const countRes = await dbQuery(
-      `SELECT COUNT(*) AS count FROM ${TABLE} c ${COIL_MRN_JOIN} ${COIL_QC_JOIN} ${COIL_REJECTION_JOIN} ${COIL_JOB_CARD_JOIN} ${COIL_REASSIGN_JOIN} ${where}`,
+      `SELECT COUNT(*) AS count FROM ${TABLE} c ${COIL_MRN_JOIN} ${COIL_QC_JOIN} ${COIL_REJECTION_JOIN} ${COIL_JOB_CARD_JOIN} ${where}`,
       values
     );
     total = Number(countRes[0]?.count || 0);
@@ -1178,15 +775,6 @@ export const findCoils = async (options = {}) => {
 
   const rows = await dbQuery(
     `SELECT ${COIL_LIST_SELECT},
-            ipr_r.reassign_ipr_uid,
-            ipr_r.reassign_target_pjobcardno,
-            ipr_r.reassign_target_macname,
-            ipr_r.reassign_source_pjobcardno,
-            ipr_r.reassign_source_macname,
-            ipr_r.reassign_consumed_qty,
-            ipr_r.reassign_balance_qty,
-            ipr_r.reassign_original_qty,
-            ipr_r.reassign_history,
             lm.location_no,
             lm.rack_no,
             lm.shelf_no AS row_no
@@ -1195,7 +783,6 @@ export const findCoils = async (options = {}) => {
      ${COIL_QC_JOIN}
      ${COIL_REJECTION_JOIN}
      ${COIL_JOB_CARD_JOIN}
-     ${COIL_REASSIGN_JOIN}
      LEFT JOIN ${IT.LOCATION_MASTER} lm ON lm.location_id = c.location_id AND lm.is_deleted = false
      ${where}
      ORDER BY ${sortExpr} ${sortOrder} NULLS LAST
@@ -1296,26 +883,22 @@ export async function findHeatVendorsByPjobcardno(pjobcardno) {
        t.vendor
      FROM (
        SELECT
-         TRIM(line->>'coil_no_uid') AS coil_no_uid,
+         c.coil_no_uid,
          TRIM(c.mrn_uid) AS mrn_uid,
          COALESCE(NULLIF(TRIM(m.heat_no), ''), NULLIF(TRIM(m.coil_no), ''), '—') AS heat_no,
          COALESCE(NULLIF(TRIM(m.acc_name), ''), '—') AS vendor,
-         ipr.ipr_uid
-       FROM ${IPR_TABLE} ipr
-       CROSS JOIN LATERAL jsonb_array_elements(
-         CASE WHEN jsonb_typeof(ipr.coils) = 'array' THEN ipr.coils ELSE '[]'::jsonb END
-       ) AS line
+         x.docno
+       FROM ${IPR} x
        JOIN ${TABLE} c
-         ON LOWER(TRIM(c.coil_no_uid)) = LOWER(TRIM(line->>'coil_no_uid'))
+         ON c.coil_no_uid = x.coilno
         AND NULLIF(TRIM(c.mrn_uid), '') IS NOT NULL
        LEFT JOIN ${T.MRN} m ON m.uid = c.mrn_uid
-       WHERE ipr.is_deleted = false
-         AND COALESCE(ipr.approved, false) = true
-         AND ipr.type = 'consume'
-         AND NULLIF(TRIM(line->>'coil_no_uid'), '') IS NOT NULL
-         AND UPPER(REGEXP_REPLACE(TRIM(COALESCE(line->>'pjobcardno', '')), '^JC[[:space:]\\-]*', '', 'i')) = $1
+       WHERE x.isdel = false
+         AND COALESCE(x.isapp, false) = true
+         AND x.type IN ('consume', 'balance')
+         AND UPPER(REGEXP_REPLACE(TRIM(COALESCE(x.jc, '')), '^JC[[:space:]\\-]*', '', 'i')) = $1
      ) t
-     ORDER BY t.mrn_uid, t.heat_no, t.vendor, t.ipr_uid DESC`,
+     ORDER BY t.mrn_uid, t.heat_no, t.vendor, t.docno DESC`,
     [jc]
   );
 }
@@ -1353,15 +936,6 @@ export const findCoilByUid = async (coil_no_uid) => {
   if (!val) return null;
   const [row] = await dbQuery(
     `SELECT ${COIL_DETAIL_SELECT},
-            ipr_r.reassign_ipr_uid,
-            ipr_r.reassign_target_pjobcardno,
-            ipr_r.reassign_target_macname,
-            ipr_r.reassign_source_pjobcardno,
-            ipr_r.reassign_source_macname,
-            ipr_r.reassign_consumed_qty,
-            ipr_r.reassign_balance_qty,
-            ipr_r.reassign_original_qty,
-            ipr_r.reassign_history,
             lm.location_no,
             lm.rack_no,
             lm.shelf_no AS row_no
@@ -1371,7 +945,6 @@ export const findCoilByUid = async (coil_no_uid) => {
      ${COIL_QC_JOIN}
      ${COIL_REJECTION_JOIN}
      ${COIL_JOB_CARD_JOIN}
-     ${COIL_REASSIGN_JOIN}
      LEFT JOIN ${IT.LOCATION_MASTER} lm ON lm.location_id = c.location_id AND lm.is_deleted = false
      WHERE ${sqlStickerUidEquals("c.coil_no_uid", "$1")}
      ORDER BY

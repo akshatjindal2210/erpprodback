@@ -41,12 +41,6 @@ function fmtQty(v) {
   return n.toLocaleString("en-IN", { maximumFractionDigits: 4 });
 }
 
-function fmtWeight(v) {
-  const n = Number(v);
-  if (!Number.isFinite(n) || n === 0) return "—";
-  return n.toLocaleString("en-IN", { maximumFractionDigits: 6 });
-}
-
 /** Limits client-supplied print header overrides. */
 export function sanitizeIssueRequestPrintCompanyInfo(raw) {
   if (!raw || typeof raw !== "object") return {};
@@ -67,9 +61,6 @@ export function sanitizeIssueRequestPrintCompanyInfo(raw) {
 export function buildIssueRequestPrintDocument(data = {}, companyInfo = {}) {
   const companyName = companyInfo.name || "H. P. FASTENERS PVT. LTD.";
   const companyAddr = companyInfo.address || "PLOT NO. 314, SECTOR-24, FARIDABAD (HR)-121005";
-  const phone = companyInfo.phone || "Customer Care: info@jflindia.com";
-  const contactLine = `Customer Care: ${companyInfo?.phone || companyInfo?.email || "info@jflindia.com"}`;
-  // <div class="fn-co-sub">${escapeHtml(contactLine)}</div>
   const gstin = companyInfo.gstin || "";
   const gstLine = gstin ? `<div class="fn-co-sub">GSTIN : ${escapeHtml(gstin)}</div>` : "";
 

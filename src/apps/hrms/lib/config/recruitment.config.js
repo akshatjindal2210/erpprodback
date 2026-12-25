@@ -1,6 +1,6 @@
 /** Recruitment values + labels: the DB has no CHECK lists; the service validates and the API sends the labels. */
 export const RECRUITMENT_LABELS = Object.freeze({
-  /** pending → published (on approve) / rejected (edit + save → pending) → closed. */
+  /** pending → published (on approve) / rejected (edit + save → pending). published ⇄ closed (Close / Reopen). */
   status: { pending: "Pending", published: "Published", rejected: "Rejected", closed: "Closed" },
   priority: { low: "Low", medium: "Medium", high: "High", urgent: "Urgent" },
   jobtype: { full_time: "Full-time", part_time: "Part-time", contract: "Contract", internship: "Internship" },
@@ -35,7 +35,7 @@ export const RECRUITMENT = Object.freeze({
     { key: "name", label: "Full name", locked: true },
     { key: "mobile", label: "Mobile", locked: true },
     { key: "email", label: "Email", locked: true },
-    { key: "dob", label: "Date of birth", mode: "required" },
+    { key: "dob", label: "Date of birth", locked: true },
     { key: "gender", label: "Gender", mode: "required" },
     { key: "address", label: "Address", mode: "optional" },
     { key: "city", label: "City", mode: "optional" },

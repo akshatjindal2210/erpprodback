@@ -63,7 +63,8 @@ export async function getJob(docno) {
 
 export async function listPublishedJobs() {
   return dbQuery(
-    `SELECT docno, slug, title, department, location, jobtype, qualification, expmin, expmax, salmin, salmax, salper
+    `SELECT docno, slug, title, department, location, jobtype, qualification, expmin, expmax, salmin, salmax, salper, skills,
+            positions - filled AS openings
      FROM ${T.JOB}
      WHERE isdel = FALSE AND status = 'published' AND approved = TRUE AND filled < positions
      ORDER BY datea DESC`

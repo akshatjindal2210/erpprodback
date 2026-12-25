@@ -47,6 +47,7 @@ export const RMSTORE_TABLE_TO_MODULE = {
   rmstore_issue_request: "rm_issue_request",
   rmstore_issue_request_job_card: "rm_issue_request",
   rmstore_in_process_request: "rm_in_process_request",
+  rmstore_in_process_shop_floor: "rm_in_process_request",
   rmstore_out_entry: "rm_out_entry",
   rmstore_out_entry_scanned_coil: "rm_out_entry",
   rmstore_stock_adjustment: "rm_stock_adjustment",
@@ -157,7 +158,6 @@ export const MODULE_PRIMARY_TABLE = {
   production_bin_manage: "prod_bin_transaction",
   production_tooling: "prod_jc",
   production_bin_master: "ims_tray_master",
-  tray_batch: "ims_tray_batch",
 };
 
 const ALL_TABLES = new Set([

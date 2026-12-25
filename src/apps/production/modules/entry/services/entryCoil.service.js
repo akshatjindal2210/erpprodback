@@ -224,34 +224,15 @@ async function leanOutCoils(jc, { search, limit } = {}) {
     i += 1;
   }
   vals.push(Math.min(200, Math.max(1, Number(limit) || 80)));
-  // Latest reassign target only — lighter than full COIL_REASSIGN_JOIN history agg.
-  const latestReassignTarget = `
-    LEFT JOIN LATERAL (
-      SELECT NULLIF(TRIM(COALESCE(ipr.reassign_jc->>'pjobcardno', '')), '') AS target_jc
-      FROM ${R.IN_PROCESS_REQUEST} ipr
-      CROSS JOIN LATERAL jsonb_array_elements(
-        CASE WHEN jsonb_typeof(ipr.coils) = 'array' THEN ipr.coils ELSE '[]'::jsonb END
-      ) AS line
-      WHERE ipr.is_deleted = false
-        AND COALESCE(ipr.approved, false) = true
-        AND (
-          ipr.type = 'reassign'
-          OR NULLIF(TRIM(COALESCE(ipr.reassign_jc->>'pjobcardno', '')), '') IS NOT NULL
-        )
-        AND LOWER(TRIM(line->>'coil_no_uid')) = LOWER(TRIM(c.coil_no_uid))
-        AND NULLIF(TRIM(COALESCE(ipr.reassign_jc->>'pjobcardno', '')), '') IS NOT NULL
-      ORDER BY COALESCE(ipr.approved_at, ipr.updated_at, ipr.created_at) DESC NULLS LAST, ipr.ipr_uid DESC
-      LIMIT 1
-    ) r ON TRUE`;
   return dbQuery(
     `SELECT c.coil_no_uid, c.qty, c.status, c.out_uid, ${HEAT_SQL} AS heat_no
      FROM ${R.COIL_TABLE} c
      JOIN ${R.OUT_ENTRY} o ON o.out_uid = c.out_uid AND o.is_deleted = false
      LEFT JOIN ${R.MRN} m ON m.uid = c.mrn_uid
-     ${latestReassignTarget}
+     LEFT JOIN ${R.IN_PROCESS_SHOP_FLOOR} sf ON sf.coilno = c.coil_no_uid
      WHERE LOWER(COALESCE(c.status, '')) = 'out'
        AND c.out_uid IS NOT NULL
-       AND ${jcNormSql("COALESCE(NULLIF(TRIM(r.target_jc), ''), o.pjobcardno)")} = $1
+       AND ${jcNormSql("COALESCE(NULLIF(TRIM(sf.rjc), ''), o.pjobcardno)")} = $1
        ${searchSql}
      ORDER BY c.coil_no_uid ASC
      LIMIT $${i}`,

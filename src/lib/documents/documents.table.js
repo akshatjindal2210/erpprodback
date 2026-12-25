@@ -43,7 +43,7 @@ export function createDocumentsTable() {
 /** Postgres "relation / column does not exist" for the documents structure (e.g. DB restored from an old backup). */
 const isMissingDocsStructure = (err) =>
   (err?.code === "42P01" && /documents/i.test(err.message)) ||
-  (err?.code === "42703" && /doc_files|tc_file|rmtc_file/i.test(err.message));
+  (err?.code === "42703" && /doc_files|docfile|tc_file|rmtc_file/i.test(err.message));
 
 /** Run `fn`; if the documents table / file column is missing, create it once and retry. */
 export async function withDocumentsTable(fn) {

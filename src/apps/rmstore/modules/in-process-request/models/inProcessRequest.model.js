@@ -2,12 +2,12 @@ import dbQuery from "../../../../../config/db/db.js";
 import { attachPathListRow, attachPathListRows, deactivateModuleDocuments } from "../../../../../lib/documents/index.js";
 import { MODULE as IPR_MODULE } from "../routes/inProcessRequest.routes.js";
 import { RMSTORE_TABLES as T } from "../../../../../config/db/dbTables.js";
-import { buildNaiveTimestampUpdateParts } from "../../../lib/utils/sqlTimestampUpdate.js";
 import { findIssueRequestRegisterMetaByCoilUids, findIssueRequestRegisterMetaByPjobcardnos } from "../../issue-request/models/issueRequestJobCard.model.js";
 import { findProductionJcMetaByPjobcardnos, mergePendingJcDisplayMeta, productionJcMetaKey } from "../../production/utils/erpItems.js";
 import { loadReassignHistoryByCoilUids } from "../../coil/models/coil.model.js";
+import { IPR_LEGACY_SQL } from "./iprLegacySql.js";
 
-const TABLE = T.IN_PROCESS_REQUEST;
+const READ = IPR_LEGACY_SQL;
 const REJECTION_TABLE = T.REJECTION;
 const COIL_TABLE = T.COIL_TABLE;
 const MRN_TABLE = T.MRN;
@@ -21,10 +21,24 @@ export const IPR_TYPE = {
   LOT: "reject_lot",
 };
 
+/** DB-only row type: consume line with leftover qty (qty_receive > qty_consume). App logic sees it as consume. */
+export const IPR_DB_TYPE_BALANCE = "balance";
+
+/** DB `typecode` per row `type`. */
+export const IPR_TYPE_CODE = {
+  [IPR_TYPE.CONSUME]: 1,
+  [IPR_DB_TYPE_BALANCE]: 2,
+  [IPR_TYPE.REASSIGN]: 3,
+  [IPR_TYPE.COIL]: 4,
+  [IPR_TYPE.LOT]: 5,
+  [IPR_TYPE.RETURN]: 6,
+};
+
 /** Legacy DB type values before reject_coil / reject_lot rename. */
 const LEGACY_TYPE_MAP = {
   coil: IPR_TYPE.COIL,
   lot: IPR_TYPE.LOT,
+  [IPR_DB_TYPE_BALANCE]: IPR_TYPE.CONSUME,
 };
 
 /** Canonical workflow stage (DB `stage`; was `downstream`). */
@@ -260,7 +274,7 @@ export const findAutoStoreInsForRejection = async (rejectionIprUid) => {
   const id = Number(rejectionIprUid);
   if (!Number.isFinite(id)) return [];
   const rows = await dbQuery(
-    `SELECT ${SELECT_COLS} FROM ${TABLE} r
+    `SELECT ${SELECT_COLS} FROM ${READ} r
      WHERE r.is_deleted = false AND r.type = '${IPR_TYPE.RETURN}' AND r.remarks = $1
      ORDER BY r.ipr_uid DESC`,
     [autoStoreInFromRejectionRemarks(id)]
@@ -274,7 +288,7 @@ export const findOpenRejectionForCoil = async (coilUid, excludeIprUid = null) =>
   if (!uid) return null;
   const exclude = Number(excludeIprUid);
   const [row] = await dbQuery(
-    `SELECT r.ipr_uid FROM ${TABLE} r
+    `SELECT r.ipr_uid FROM ${READ} r
      WHERE r.is_deleted = false
        AND r.type IN ('${IPR_TYPE.COIL}', '${IPR_TYPE.LOT}')
        AND COALESCE(r.stage, '') <> '${IPR_STAGE.STORE_OUT_DONE}'
@@ -303,7 +317,7 @@ export const findPendingAutoStoreInForConsume = async (consumeIprUid) => {
   const id = Number(consumeIprUid);
   if (!Number.isFinite(id)) return null;
   const [row] = await dbQuery(
-    `SELECT ${SELECT_COLS} FROM ${TABLE} r
+    `SELECT ${SELECT_COLS} FROM ${READ} r
      WHERE r.is_deleted = false AND r.type = '${IPR_TYPE.RETURN}' AND r.approved = true
        AND r.stage = '${IPR_STAGE.PENDING_STORE_IN}' AND r.remarks = $1
      ORDER BY r.ipr_uid DESC LIMIT 1`,
@@ -329,7 +343,7 @@ export const findPendingStoreInForCoil = async (coilUid) => {
   if (!uid) return null;
 
   const [row] = await dbQuery(
-    `SELECT ${SELECT_COLS} FROM ${TABLE} r
+    `SELECT ${SELECT_COLS} FROM ${READ} r
      WHERE r.is_deleted = false AND r.approved = true
        AND r.stage = '${IPR_STAGE.PENDING_STORE_IN}'
        AND (
@@ -389,6 +403,7 @@ export function slimCoilForStorage(c = {}) {
   if (pjobcardno) out.pjobcardno = pjobcardno;
   if (macname) out.macname = macname;
   if (c.reassign === true) out.reassign = true;
+  if (c.is_seed_scan === true) out.is_seed_scan = true;
   const outUid = c.out_uid != null && c.out_uid !== "" ? Number(c.out_uid) : null;
   if (Number.isFinite(outUid) && outUid > 0) out.out_uid = outUid;
   // No split — one qty is enough
@@ -645,54 +660,6 @@ async function enrichCoilsArrays(coils, proposed) {
   return { coils: coilsOut, proposed_coils: proposedOut };
 }
 
-const jcMetaKey = (jc) => String(jc || "").replace(/^JC[\s\-]*/i, "").trim().toUpperCase();
-
-/** FG job card — reassign balance → target JC; else source / store-out JC. */
-function iprFgJobCard(row, lines = [], reassignTargetByUid = null) {
-  const coilLines = Array.isArray(lines) ? lines : [];
-  const first = coilLines[0] || {};
-  const type = resolveCanonicalType(row);
-  const reassignNo = reassignJcNo(row.reassign_jc);
-  const fromCoil = str(first.pjobcardno);
-  const sourceJc =
-    fromCoil && !(reassignNo && fromCoil.toUpperCase() === reassignNo.toUpperCase()) ? fromCoil : null;
-  const useTargetFg =
-    type === IPR_TYPE.REASSIGN ||
-    hasReassignShopFloorBalance(coilLines, type) ||
-    coilLines.some((c) => c.reassign === true);
-  if (useTargetFg) {
-    const uidKey = String(first.coil_no_uid || "").trim().toLowerCase();
-    const target =
-      reassignNo ||
-      str(first.reassign_target_pjobcardno) ||
-      (uidKey && reassignTargetByUid?.get(uidKey)) ||
-      null;
-    if (target) return target;
-  }
-  return sourceJc || fromCoil || null;
-}
-
-function mergeCoilLineJobCard(line, jcByUid) {
-  if (!line?.coil_no_uid) return line;
-  const hit = jcByUid?.get(String(line.coil_no_uid).trim().toLowerCase());
-  if (!hit) return line;
-  return {
-    ...line,
-    pjobcardno: str(line.pjobcardno) || hit.pjobcardno || null,
-    macname: str(line.macname) || hit.macname || null,
-  };
-}
-
-function reassignTargetByCoilUid(historyByUid) {
-  const map = new Map();
-  for (const [uid, hops] of historyByUid?.entries() || []) {
-    const last = hops?.[hops.length - 1];
-    const target = str(last?.target_jc);
-    if (target) map.set(uid, target);
-  }
-  return map;
-}
-
 /** Prior approved reassign target for this coil (hops with ipr_uid < current). */
 function priorReassignTargetJc(historyByUid, coilUid, iprUid) {
   const id = Number(iprUid);
@@ -854,7 +821,7 @@ export function summarizeRow(row, { coils, mode = "detail" } = {}) {
     request_type,
     rejection_type,
     downstream: stage,
-    seed_coil_uid: first.coil_no_uid || null,
+    seed_coil_uid: (lines.find((c) => c.is_seed_scan) || first).coil_no_uid || null,
     coil_count: lines.length,
     total_qty,
     consumed_qty,
@@ -925,117 +892,12 @@ function sqlRequestTypeFilter(filterValue) {
   const rt = normalizeRequestType(filterValue);
   if (rt === IPR_REQUEST_TYPE.STORE_IN) return `r.type = '${IPR_TYPE.RETURN}'`;
   if (rt === IPR_REQUEST_TYPE.CONSUME) {
-    return `r.type IN ('${IPR_TYPE.CONSUME}', '${IPR_TYPE.REASSIGN}')`;
+    return `r.type IN ('${IPR_TYPE.CONSUME}', '${IPR_DB_TYPE_BALANCE}', '${IPR_TYPE.REASSIGN}')`;
   }
   return `r.type IN ('${IPR_TYPE.COIL}', '${IPR_TYPE.LOT}')`;
 }
 
-export const findInProcessRequests = async (options = {}) => {
-  const {
-    filters = {},
-    search,
-    page = 1,
-    limit = 100,
-    includeAutoStoreInFromConsume = false,
-    pendingStoreInQueue = false,
-    listSurface = null,
-    permission = {},
-  } = options;
-  const values = [];
-  let i = 1;
-  const conditions = ["r.is_deleted = false"];
-
-  if (permission?.can_view_days > 0) {
-    conditions.push(`r.created_at >= CURRENT_DATE - INTERVAL '${permission.can_view_days - 1} days'`);
-  }
-
-  if (pendingStoreInQueue) {
-    conditions.push(
-      `r.approved = true AND r.stage = '${IPR_STAGE.PENDING_STORE_IN}' AND (r.type IN ('${IPR_TYPE.CONSUME}', '${IPR_TYPE.RETURN}') OR ${REJECTION_STORE_IN_PENDING_SQL})`
-    );
-  } else if (!includeAutoStoreInFromConsume) {
-    conditions.push(
-      `NOT (r.type = '${IPR_TYPE.RETURN}' AND COALESCE(r.remarks, '') LIKE '${AUTO_STORE_IN_FROM_CONSUME_PREFIX}%')`
-    );
-  }
-
-  if (filters.request_type && filters.request_type !== "all") {
-    conditions.push(sqlRequestTypeFilter(filters.request_type));
-  }
-  if (filters.type && filters.type !== "all") {
-    const t = String(filters.type).trim().toLowerCase();
-    if (t === IPR_TYPE.RETURN || t === IPR_REQUEST_TYPE.STORE_IN) {
-      // Pure store-in OR Update Coil Status leftover (consume + store-in balance).
-      conditions.push(
-        `(r.type = '${IPR_TYPE.RETURN}' OR (r.type = '${IPR_TYPE.CONSUME}' AND r.stage IN ('${IPR_STAGE.PENDING_STORE_IN}', '${IPR_STAGE.STORE_IN_DONE}')))`
-      );
-    } else if (t === IPR_TYPE.CONSUME) {
-      // Full consume only — exclude leftover-return rows shown as Return in UI.
-      conditions.push(
-        `r.type = '${IPR_TYPE.CONSUME}' AND COALESCE(r.stage, '') NOT IN ('${IPR_STAGE.PENDING_STORE_IN}', '${IPR_STAGE.STORE_IN_DONE}')`
-      );
-    } else if (t === IPR_TYPE.REASSIGN) {
-      conditions.push(
-        `(r.type = '${IPR_TYPE.REASSIGN}' OR NULLIF(TRIM(COALESCE(r.reassign_jc->>'pjobcardno', '')), '') IS NOT NULL)`
-      );
-    } else {
-      values.push(t);
-      conditions.push(`r.type = $${i++}`);
-    }
-  }
-  if (filters.approved !== undefined && filters.approved !== null && filters.approved !== "") {
-    values.push(filters.approved === true || filters.approved === "true");
-    conditions.push(`r.approved = $${i++}`);
-  }
-  if (filters.downstream || filters.stage) {
-    values.push(String(filters.downstream || filters.stage));
-    conditions.push(`r.stage = $${i++}`);
-  }
-  if (filters.from_date) {
-    values.push(filters.from_date);
-    conditions.push(`r.created_at >= $${i++}`);
-  }
-  if (filters.to_date) {
-    values.push(filters.to_date);
-    conditions.push(`r.created_at <= $${i++}`);
-  }
-
-  if (search) {
-    values.push(`%${search}%`);
-    const idx = i++;
-    conditions.push(`(
-      COALESCE(r.reason,'') ILIKE $${idx} OR
-      COALESCE(r.remarks,'') ILIKE $${idx} OR
-      COALESCE(r.mrn_uid,'') ILIKE $${idx} OR
-      COALESCE(r.reassign_jc->>'pjobcardno','') ILIKE $${idx} OR
-      COALESCE(r.reassign_jc->>'item_code','') ILIKE $${idx} OR
-      COALESCE(r.reassign_jc::text,'') ILIKE $${idx} OR
-      COALESCE(r.type,'') ILIKE $${idx} OR
-      COALESCE(r.stage,'') ILIKE $${idx} OR
-      COALESCE(r.created_by,'') ILIKE $${idx} OR
-      COALESCE(r.coils::text,'') ILIKE $${idx} OR
-      r.ipr_uid::text ILIKE $${idx}
-    )`);
-  }
-
-  const where = `WHERE ${conditions.join(" AND ")}`;
-  const countRes = await dbQuery(`SELECT COUNT(*) AS count FROM ${TABLE} r ${where}`, values);
-  const total = Number(countRes[0]?.count || 0);
-  const safePage = Math.max(1, Number(page) || 1);
-  const safeLimit = Math.min(1000, Math.max(1, Number(limit) || 100));
-  const offset = (safePage - 1) * safeLimit;
-
-  const rows = await dbQuery(
-    `SELECT ${SELECT_COLS}
-     FROM ${TABLE} r
-     ${where}
-     ORDER BY r.ipr_uid DESC
-     LIMIT $${i++} OFFSET $${i}`,
-    [...values, safeLimit, offset]
-  );
-
-  // One batched coil-meta load for the page (avoids N+1 per row).
-  const pageRows = rows || [];
+async function buildIprListFromFoldedRows(pageRows, { mode }) {
   const allUids = [];
   for (const r of pageRows) {
     for (const c of normalizeCoils(r.coils)) {
@@ -1043,10 +905,7 @@ export const findInProcessRequests = async (options = {}) => {
     }
   }
   const meta = await loadCoilMetaByUids(allUids);
-  const mode = pendingStoreInQueue ? "detail" : "list";
-  const isRegisterList = mode === "list";
-  /** Pending tab queue — list rows only; skip Register FG/RM batch enrich. */
-  const applyRegisterEnrich = isRegisterList && listSurface !== "pending";
+  const applyRegisterEnrich = mode === "list";
 
   let irByCoil = new Map();
   let historyByUid = new Map();
@@ -1057,16 +916,12 @@ export const findInProcessRequests = async (options = {}) => {
     ]);
   }
 
-  const enrichedRows = pageRows.map((r) => {
-    const lines = normalizeCoils(r.coils).map((c) => {
+  let data = pageRows.map((row) => {
+    const lines = normalizeCoils(row.coils).map((c) => {
       const key = String(c.coil_no_uid).toLowerCase();
       const mrnMeta = meta.get(key);
       return enrichCoilLine(c, mrnMeta);
     });
-    return { row: r, lines, mrnMeta: meta.get(String(lines[0]?.coil_no_uid || "").toLowerCase()) };
-  });
-
-  let data = enrichedRows.map(({ row, lines }) => {
     const summarized = summarizeRow(row, { coils: lines, mode });
     if (!applyRegisterEnrich) return summarized;
 
@@ -1081,7 +936,6 @@ export const findInProcessRequests = async (options = {}) => {
       merged = {
         ...merged,
         ...(jc ? { pjobcardno: jc } : {}),
-        // No prior reassign → same as before (IR mac/FG). Prior → JC only; FG/mac from enrich below.
         ...(!prior && merged.type !== IPR_TYPE.REASSIGN && fromIssue.macname
           ? { macname: fromIssue.macname }
           : {}),
@@ -1102,7 +956,6 @@ export const findInProcessRequests = async (options = {}) => {
     return merged;
   });
 
-  /** Register list — FG + machine from prdrunjc for the job card shown on the row (IR is fallback). */
   if (applyRegisterEnrich && data.length) {
     const registerDisplayJc = (row) => str(row.pjobcardno);
     const registerJcs = [...new Set(data.map(registerDisplayJc).filter(Boolean))];
@@ -1171,48 +1024,14 @@ export const findInProcessRequests = async (options = {}) => {
     }
   }
 
-  /** Pending tab — FG/mac from JC; keep coil RM (do not overwrite from latest IR). */
-  if (listSurface === "pending" && data.length) {
-    const pendingDisplayJc = (row) => {
-      if (row?.type === IPR_TYPE.REASSIGN && reassignJcNo(row.reassign_jc)) {
-        return reassignJcNo(row.reassign_jc);
-      }
-      return str(row.pjobcardno);
-    };
-    const jcs = [...new Set(data.map(pendingDisplayJc).filter(Boolean))];
-    if (jcs.length) {
-      const [irPending, prodPending] = await Promise.all([
-        findIssueRequestRegisterMetaByPjobcardnos(jcs),
-        findProductionJcMetaByPjobcardnos(jcs),
-      ]);
-      data = data.map((row) => {
-        const jc = pendingDisplayJc(row);
-        if (!jc) return row;
-        const key = productionJcMetaKey(jc);
-        const hit = mergePendingJcDisplayMeta(prodPending.get(key), irPending.get(key));
-        if (!hit.macname && !hit.fg_item_code && !hit.fg_item_desc) return row;
-        return {
-          ...row,
-          pjobcardno: jc,
-          ...(hit.macname ? { macname: hit.macname } : {}),
-          ...(hit.fg_item_code || hit.fg_item_desc
-            ? {
-                fg_item_code: hit.fg_item_code ?? row.fg_item_code ?? null,
-                fg_item_desc: hit.fg_item_desc ?? row.fg_item_desc ?? null,
-              }
-            : {}),
-        };
-      });
-    }
-  }
+  return data;
+}
 
-  return {
-    data,
-    total,
-    page: safePage,
-    limit: safeLimit,
-    totalPages: Math.ceil(total / safeLimit),
-  };
+export const findInProcessRequests = async (options = {}) => {
+  const tabularPersistence = await requireTabularIpr();
+  return tabularPersistence.findInProcessRequestsTabular(options, {
+    enrichAndSummarizePage: buildIprListFromFoldedRows,
+  });
 };
 
 /**
@@ -1240,16 +1059,15 @@ async function applyRejectionSourceFallback(rows = []) {
 export const findInProcessRequest = async (ipr_uid) => {
   const id = Number(ipr_uid);
   if (!Number.isFinite(id)) return null;
-  const [row] = await dbQuery(
-    `SELECT ${SELECT_COLS}
-     FROM ${TABLE} r
-     WHERE r.ipr_uid = $1 AND r.is_deleted = false
-     LIMIT 1`,
-    [id]
-  );
-  if (!row) return null;
-  const [summarized] = await applyRejectionSourceFallback([await summarizeRowAsync(row)]);
-  return summarized;
+
+  const tabularPersistence = await requireTabularIpr();
+  const folded = await tabularPersistence.loadTabularByDocno(id);
+  if (!folded) return null;
+  const { coils } = await enrichCoilsArrays(folded.coils, []);
+  const summarized = summarizeRow(folded, { coils, mode: "detail" });
+  const withFiles = await attachPathListRow(IPR_MODULE, summarized, summarized.ipr_uid);
+  const [out] = await applyRejectionSourceFallback([withFiles]);
+  return out;
 };
 
 /** Distinct reasons used before, newest first — powers the reason suggest field. */
@@ -1272,7 +1090,7 @@ export const findInProcessReasons = async ({ search, request_type, type } = {}) 
   return dbQuery(
     `SELECT TRIM(r.reason) AS reason,
             MAX(COALESCE(r.updated_at, r.created_at)) AS last_used_at
-     FROM ${TABLE} r
+     FROM ${READ} r
      WHERE ${conditions.join(" AND ")}
      GROUP BY TRIM(r.reason)
      ORDER BY last_used_at DESC NULLS LAST
@@ -1281,14 +1099,6 @@ export const findInProcessReasons = async ({ search, request_type, type } = {}) 
   );
 };
 
-const WRITABLE = [
-  "type", "reassign_jc", "stage",
-  "reason", "remarks", "mrn_uid",
-  "coils",
-  "approved", "approved_by", "approved_at",
-  "created_by", "updated_by", "updated_at",
-];
-const JSON_COLS = new Set(["coils", "reassign_jc"]);
 const STRIP_LEGACY_WRITE = [
   "request_type", "rejection_type", "lot_no", "mrn_no", "heat_no",
   "item_code", "item_desc", "seed_coil_uid", "scanned_coil_uids", "downstream",
@@ -1343,33 +1153,19 @@ function prepareWritablePayload(data = {}) {
   return out;
 }
 
+async function requireTabularIpr() {
+  const tabularPersistence = await import("./inProcessRequestTabular.persistence.js");
+  if (await tabularPersistence.isTabularIprSchema()) return tabularPersistence;
+  throw Object.assign(
+    new Error("In-process request table is not on the current layout. Restart the server so migrations can run."),
+    { status: 500 }
+  );
+}
+
 export const insertInProcessRequest = async (data = {}) => {
   const prepared = prepareWritablePayload(data);
-  const cols = [];
-  const placeholders = [];
-  const values = [];
-  let i = 1;
-
-  for (const key of WRITABLE) {
-    if (prepared[key] === undefined) continue;
-    cols.push(key);
-    placeholders.push(JSON_COLS.has(key) ? `$${i++}::jsonb` : `$${i++}`);
-    values.push(
-      JSON_COLS.has(key)
-        ? prepared[key] == null
-          ? null
-          : JSON.stringify(prepared[key])
-        : prepared[key]
-    );
-  }
-
-  const [row] = await dbQuery(
-    `INSERT INTO ${TABLE} (${cols.join(", ")})
-     VALUES (${placeholders.join(", ")})
-     RETURNING *`,
-    values
-  );
-  return row;
+  const tabularPersistence = await requireTabularIpr();
+  return tabularPersistence.insertTabularInProcessRequest(prepared);
 };
 
 export const updateInProcessRequest = async (ipr_uid, fields = {}) => {
@@ -1377,24 +1173,8 @@ export const updateInProcessRequest = async (ipr_uid, fields = {}) => {
   if (!Number.isFinite(id)) return null;
 
   const prepared = prepareWritablePayload(fields);
-  const safe = {};
-  for (const key of WRITABLE) {
-    if (prepared[key] === undefined) continue;
-    safe[key] = prepared[key];
-  }
-  if (!Object.keys(safe).length) return findInProcessRequest(id);
-
-  const { setParts, values, nextIndex } = buildNaiveTimestampUpdateParts(safe, {
-    jsonKeys: JSON_COLS,
-  });
-  values.push(id);
-  const [row] = await dbQuery(
-    `UPDATE ${TABLE} SET ${setParts.join(", ")}
-     WHERE ipr_uid = $${nextIndex} AND is_deleted = false
-     RETURNING *`,
-    values
-  );
-  return row ?? null;
+  const tabularPersistence = await requireTabularIpr();
+  return tabularPersistence.updateTabularInProcessRequest(id, prepared);
 };
 
 /**
@@ -1431,7 +1211,7 @@ export const findInProcessRejectionsPendingRejection = async (options = {}) => {
   }
 
   const where = `WHERE ${conditions.join(" AND ")}`;
-  const countRes = await dbQuery(`SELECT COUNT(*) AS count FROM ${TABLE} r ${where}`, values);
+  const countRes = await dbQuery(`SELECT COUNT(*) AS count FROM ${READ} r ${where}`, values);
   const total = Number(countRes[0]?.count || 0);
   const safePage = Math.max(1, Number(page) || 1);
   const safeLimit = Math.min(1000, Math.max(1, Number(limit) || 100));
@@ -1439,7 +1219,7 @@ export const findInProcessRejectionsPendingRejection = async (options = {}) => {
 
   const rows = await dbQuery(
     `SELECT r.*
-     FROM ${TABLE} r
+     FROM ${READ} r
      ${where}
      ORDER BY r.ipr_uid DESC
      LIMIT $${i++} OFFSET $${i}`,
@@ -1514,10 +1294,6 @@ export const softDeleteInProcessRequest = async (ipr_uid, deleted_by = null) => 
   if (!Number.isFinite(id)) return;
   // Parent soft-delete must also deactivate linked documents (status = false).
   await deactivateModuleDocuments(IPR_MODULE, id);
-  await dbQuery(
-    `UPDATE ${TABLE}
-     SET is_deleted = true, deleted_at = NOW(), deleted_by = $2
-     WHERE ipr_uid = $1 AND is_deleted = false`,
-    [id, deleted_by]
-  );
+  const tabularPersistence = await requireTabularIpr();
+  await tabularPersistence.softDeleteTabularInProcessRequest(id, deleted_by);
 };

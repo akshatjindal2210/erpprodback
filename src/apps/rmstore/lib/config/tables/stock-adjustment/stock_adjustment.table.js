@@ -1,6 +1,5 @@
 import dbQuery from "../../../../../../config/db/db.js";
 import { RMSTORE_TABLES as T } from "../../../../../../config/db/dbTables.js";
-import { dropColumnsIfExist } from "../../../../../../config/db/ensureDbColumns.js";
 
 export async function createRmStoreStockAdjustmentTable() {
   await dbQuery(`

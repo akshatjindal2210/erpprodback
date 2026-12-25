@@ -12,8 +12,8 @@ export async function listProdShortageTooling(register) {
 }
 
 /** Register delete → back to Pending (tooling cleared, card kept). */
-export async function resetToolingToPending(primeKey, user) {
-  const row = await resetJobCardToolingToPending({ primeKey, user });
+export async function resetToolingToPending(primeKey) {
+  const row = await resetJobCardToolingToPending({ primeKey });
   return row ? { item_dcode: Number(row.itemdcode) } : null;
 }
 

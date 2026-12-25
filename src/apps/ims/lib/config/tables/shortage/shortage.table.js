@@ -3,8 +3,12 @@ import { patchTableSchema, patchCol } from "../../../../../../config/db/ensureDb
 import { IMS_TABLES as T } from "../../../../../../config/db/dbTables.js";
 
 /**
- * status: 0 Pending · 1 Approved · 2 Rejected · 3 Cancelled · 4 Accepted
+ * statuscode: 0 pending · 1 approved · 2 accepted · 3 reject · 4 cancel · 5 complete
+ * status:     same state as text ("pending", "approved", …) — see shortageStatus.js
+ * approved_by / approved_at: who approved and when (no approved true/false column)
  * remarks: JSONB [{ remark, status, by, at }, ...] — append only, UI shows latest
+ *
+ * Old DBs (status SMALLINT + approved) are converted by migrations/v5.2.16/01_shortageStatusCode.js.
  */
 export async function createShortageTable() {
   await dbQuery(`
@@ -17,8 +21,8 @@ export async function createShortageTable() {
       qty             INTEGER NOT NULL CHECK (qty > 0),
       month           DATE NOT NULL DEFAULT CURRENT_DATE,
       remarks         JSONB DEFAULT '[]'::jsonb,
-      status          SMALLINT NOT NULL DEFAULT 0,
-      approved        BOOLEAN DEFAULT false,
+      status          VARCHAR(20) NOT NULL DEFAULT 'pending',
+      statuscode      SMALLINT NOT NULL DEFAULT 0,
       approved_by     TEXT,
       approved_at     TIMESTAMP,
       docno           INTEGER,
@@ -33,18 +37,17 @@ export async function createShortageTable() {
 
     CREATE INDEX IF NOT EXISTS idx_shortage_itemdcode ON ${T.SHORTAGE}(itemdcode) WHERE is_deleted = false;
     CREATE INDEX IF NOT EXISTS idx_shortage_month ON ${T.SHORTAGE}(month) WHERE is_deleted = false;
-    CREATE INDEX IF NOT EXISTS idx_shortage_approved ON ${T.SHORTAGE}(approved) WHERE is_deleted = false;
   `);
 
-  // status / docno may be missing on older DBs — patch columns first, then their indexes
+  // Columns may be missing on older DBs — patch columns first, then their indexes
   await patchTableSchema(dbQuery, T.SHORTAGE, {
     columns: [
       patchCol("grpname", "VARCHAR(120)"),
       patchCol("docno", "INTEGER"),
-      patchCol("status", "SMALLINT NOT NULL DEFAULT 0"),
+      patchCol("statuscode", "SMALLINT NOT NULL DEFAULT 0"),
     ],
     indexes: [
-      `CREATE INDEX IF NOT EXISTS idx_shortage_status ON ${T.SHORTAGE}(status) WHERE is_deleted = false`,
+      `CREATE INDEX IF NOT EXISTS idx_shortage_statuscode ON ${T.SHORTAGE}(statuscode) WHERE is_deleted = false`,
       `CREATE INDEX IF NOT EXISTS idx_shortage_docno ON ${T.SHORTAGE}(docno) WHERE is_deleted = false AND docno IS NOT NULL`,
     ],
   });

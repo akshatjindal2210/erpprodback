@@ -8,13 +8,13 @@ import { auditUserName } from "../../../../core/lib/utils/auth/approval.js";
 import { logActivity } from "../../../../core/lib/utils/activity/logActivity.js";
 import { getImsMapsSafe, canonicalCode } from "../../../../ims/lib/utils/erp-api/lookup/imsLookup.js";
 import { loadJobCardActivity } from "../services/jobCardActivity.service.js";
-import { assignErpNumbersToJobCard, checkPrimeAndFinish, findJobCard, findJobCardByShortageIds, findPrimeProcess, hardDeleteJobCard, updateJobCard } from "../models/jobCard.model.js";
+import { assignErpNumbersToJobCard, checkPrimeAndFinish, findJobCard, findJobCardByShortageIds, findPrimeProcess, hardDeleteJobCard, listShortageLog, updateJobCard } from "../models/jobCard.model.js";
 import { holdAllPlanLines, jobCardHasPlan, saveJobCardPlan } from "../../plan/models/plan.model.js";
 import { listPlanningTableRows } from "../../plan/services/plan.service.js";
 import { calcJobCardProductionTime, estimateProductionForItem } from "../jobCardProductionTime.js";
 import { machineLiveLoadByIds } from "../services/machineLiveLoad.service.js";
 import { findPlans, PROCESS_TYPE, resolvePrimeItemDcode } from "../../../../engineering/modules/item-process/models/itemProcess.model.js";
-import { attachOpenJobCardNo, attachRmRequiredAvailable, attachRmWireFromPrimeProcess, attachRmWireFromProduction, groupByPrimeItem, loadProductionShortages, primeStatusSql, shortageOnAuthorizedJobCardSql, shortageOnNumberedJobCardSql, slimJobCardPendingGroup } from "../../shortage/utils/primeItemShortage.js";
+import { attachOpenJobCardNo, attachRmRequiredAvailable, attachRmWireFromPrimeProcess, attachRmWireFromProduction, groupByPrimeItem, loadProductionShortages, primeStatusSql, shortageMonthRangeSql, shortageOnAuthorizedJobCardSql, shortageOnNumberedJobCardSql, slimJobCardPendingGroup } from "../../shortage/utils/primeItemShortage.js";
 import { attachTooling, toolingOf } from "../../shortage/models/primeTooling.model.js";
 import { formatPJobCardNo, statusCodeFromLabel } from "../jobCard.config.js";
 import { ERP_ACC_CODE, JC_SERIES_CODE, nextJobcardno, resolveFyidForJobCard, syncJobCardErpAdd, syncJobCardErpDelete, syncJobCardErpUpdate } from "../jobCardErp.js";
@@ -46,6 +46,7 @@ export const getJobCardRegister = async (req, res) => {
           dateFilter: true,
           from_date: req.body?.from_date || req.body?.fromDate,
           to_date: req.body?.to_date || req.body?.toDate,
+          status: req.body?.status, // e.g. "Running" → all of that status, no date range
           view_days: isSuperAdminUser(req) ? 0 : Number(req.permission?.can_view_days) || 0,
         });
     res.json({ success: true, data, total: data.length });
@@ -150,7 +151,7 @@ export const createJobCard = async (req, res) => {
     const cardResult = await withTransaction(async (client) => {
       // --- DB: shortage check (read) ---
       const { rows } = await client.query(
-        `SELECT s.id, s.itemdcode, s.grpname, s.type, s.qty, s.status, s.is_deleted, s.docno
+        `SELECT s.id, s.itemdcode, s.grpname, s.type, s.qty, s.statuscode, s.is_deleted, s.docno
          FROM ${IMS_TABLES.SHORTAGE} s WHERE s.id = ANY($1::int[]) ORDER BY s.id FOR UPDATE`,
         [ids]
       );
@@ -407,17 +408,14 @@ export const deleteJobCardById = async (req, res) => {
       }
     }
 
-    // --- DB: mjcnew delete (plan cascades) + accepts soft-deleted + shortages back to New Shortage ---
-    const user = auditUserName(req) || "system";
-    const deleted = await withTransaction(async (client) => hardDeleteJobCard(docno, client, user));
+    // --- DB: accepts (prod_jc) + mjcnew hard-deleted (plan cascades), shortages back to New Shortage ---
+    const deleted = await withTransaction(async (client) => hardDeleteJobCard(docno, client));
     if (!deleted) return res.status(404).json({ success: false, message: "Job card not found." });
 
     await logActivity(req, { action: "delete", entity: ENTITY, entity_id: docno, appType: "production", record: deleted });
-    return res.json({
-      success: true,
-      message: `Job card ${deleted.pjobcardno || docno} deleted.`,
-      erpSynced: onErp ? erpSynced : false,
-    });
+    let message = `Job card ${deleted.pjobcardno || docno} deleted.`;
+    if (deleted.is_draft) message = "Accept deleted. Its entries are back in New Shortage.";
+    return res.json({ success: true, message, erpSynced: onErp ? erpSynced : false });
   } catch (err) {
     return res.status(err.statusCode || 500).json({ success: false, message: err.message || "Failed to delete job card." });
   }
@@ -449,24 +447,21 @@ export const getPendingShortageForJobCard = async (req, res) => {
     // Pending Jobwork: only ACCEPTED shortage NOT already on a numbered JC (Running/Hold/Complete).
     // Not-yet-accepted shortage lives in Maintain Job Card → New Shortage until accepted.
     // New shortage after a Running JC → only the new open-stub qty shows here (not old qty).
-    // Optional Report filter (Month / Date) on the shortage date — YYYY-MM-DD only, so safe to inline.
-    const isDay = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(d));
-    const from = String(req.body?.from_date ?? "").slice(0, 10);
-    const to = String(req.body?.to_date ?? "").slice(0, 10);
+    // Optional range (from_date / to_date); Maintain JC sends none → every month
+    const body = req.body || {};
     const rows = await loadProductionShortages([
       primeStatusSql("accepted"),
       `NOT (${shortageOnNumberedJobCardSql("s")})`,
-      ...(isDay(from) ? [`s.month >= '${from}'::date`] : []),
-      ...(isDay(to) ? [`s.month <= '${to}'::date`] : []),
+      ...shortageMonthRangeSql(body),
     ]);
     const grouped = groupByPrimeItem(rows);
     const data = grouped.map(slimJobCardPendingGroup);
-    await attachOpenJobCardNo(data);
+    await attachOpenJobCardNo(data, undefined, body);
     await attachRmWireFromPrimeProcess(data, { wireList: false });
     await attachRmWireFromProduction(data, { wireList: true, setRmFlag: false });
     await attachTooling(data, { withRemark: false });
     await attachRmRequiredAvailable(data);
-    res.json({ success: true, data, total: data.length });
+    res.json({ success: true, data, total: data.length, range: { from_date: body.from_date || null, to_date: body.to_date || null } });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message || "Failed to load pending shortage." });
   }
@@ -521,5 +516,27 @@ export const getPrimeProcess = async (req, res) => {
     return res.json({ success: true, data: { item_dcode: primeDcode, stages } });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message || "Failed to load prime process." });
+  }
+};
+
+/** "2026-12-01 00:00:00" → "2026-12-01" · anything else → null. */
+function dayOrNull(value) {
+  const text = String(value ?? "").trim().slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
+  return null;
+}
+
+/** Register → Shortage Log: prod_jc accept rows (with prime item code / description from the IMS item master). */
+export const getShortageLog = async (req, res) => {
+  try {
+    const rows = await listShortageLog({ fromDate: dayOrNull(req.body?.from_date), toDate: dayOrNull(req.body?.to_date) });
+    const { itemMap } = await getImsMapsSafe();
+    const data = rows.map((row) => {
+      const item = itemMap.get(canonicalCode(row.itemdcode)) || {};
+      return { ...row, prime_item_code: item.item_code || String(row.itemdcode), prime_item_desc: item.item_desc || null };
+    });
+    res.json({ success: true, data, total: data.length });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message || "Failed to load shortage log." });
   }
 };

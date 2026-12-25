@@ -1,8 +1,8 @@
 import dbQuery, { withTransaction } from "../../../../../config/db/db.js";
-import { PRODUCTION_TABLES as T, ENGINEERING_TABLES as E, IMS_TABLES } from "../../../../../config/db/dbTables.js";
+import { PRODUCTION_TABLES as T, ENGINEERING_TABLES as E, IMS_TABLES, PURCHASE_TABLES } from "../../../../../config/db/dbTables.js";
 import { findPrimeIdsByItems, loadStages, PROCESS_TYPE } from "../../../../engineering/modules/item-process/models/itemProcess.model.js";
 import { getImsMapsSafe, canonicalCode } from "../../../../ims/lib/utils/erp-api/lookup/imsLookup.js";
-import { latestRemarkText, shortageNotCancelledSql, SHORTAGE_STATUS } from "../../../../ims/modules/shortage/shortageStatus.js";
+import { latestRemarkText, shortageNotCancelledSql, shortageAcceptedSql, isShortageAccepted, shortageStatusText, SHORTAGE_STATUS } from "../../../../ims/modules/shortage/shortageStatus.js";
 import { rmItemMap, labelStageRm } from "../../../../rmstore/modules/production/utils/erpItems.js";
 import { sqlDocDtText } from "../../../../ims/modules/box/utils/inventory/boxInventorySql.js";
 import { formatPJobCardNo, JC_REGISTER_DEFAULT_DAYS, JC_SERIES, JC_SERIES_DEFAULT, JC_SERIES_KEY, JC_START, JOB_CARD_STATUSES, JOB_CARD_STATUS_CODE, statusCodeFromLabel, statusLabelFromCode } from "../jobCard.config.js";
@@ -28,10 +28,10 @@ import { createResolveJcForItemService, JC_RESOLVE_OUTCOME } from "../services/r
 const ACC = T.JC;
 const MJC = T.MJCNEW;
 
-/** prod_jc.status / statuscode. */
+/** prod_jc.status / statuscode — Pending = no job card yet · Linked = connected to a job card (mjcdocno set). */
 export const ACC_STATUS = {
   PENDING: { label: "Pending", code: 1 },
-  JC_CREATED: { label: "JC Created", code: 2 },
+  LINKED: { label: "Linked", code: 2 },
 };
 
 /** Serialises docno allocation across prod_jc + mjcnew (released at commit). */
@@ -44,13 +44,17 @@ async function inTx(client, fn) {
   return client ? fn(client) : withTransaction(fn);
 }
 
-/** Next docno for prod_jc / mjcnew — needs a transaction client. */
+/**
+ * Next docno for prod_jc / mjcnew — needs a transaction client.
+ * pur_bop_shortage (Purchase BOP Shortage) shares the series: ims_shortage.docno must never point to two tables.
+ */
 async function nextDocno(client) {
   await client.query(`SELECT pg_advisory_xact_lock($1)`, [DOCNO_LOCK_KEY]);
   const { rows } = await client.query(
     `SELECT GREATEST(
        COALESCE((SELECT MAX(docno) FROM ${ACC}), 0),
-       COALESCE((SELECT MAX(docno) FROM ${MJC}), 0)
+       COALESCE((SELECT MAX(docno) FROM ${MJC}), 0),
+       COALESCE((SELECT MAX(docno) FROM ${PURCHASE_TABLES.BOP_SHORTAGE}), 0)
      ) + 1 AS docno`
   );
   return Math.max(Number(rows[0]?.docno) || 1, JC_START);
@@ -79,20 +83,15 @@ async function findMjcCard(docno, client = null) {
   return row ?? null;
 }
 
-/** Draft card = all pending accepts (mjcdocno NULL) of the item that `docno` belongs to. */
+/** Draft card = pending accepts (mjcdocno NULL) of the same item AND same month as `docno`. */
 async function findDraftCard(docno, client = null) {
-  const run = runner(client);
-  const [head] = await run(
-    `SELECT itemdcode FROM ${ACC} WHERE docno = $1 AND isdel = false AND mjcdocno IS NULL`,
+  const rows = await runner(client)(
+    `SELECT a.docno, a.itemdcode, a.qty, a.remarks, a.toola, a.toolr, a.usert, a.datet, a.userc, a.datec, a.usere, a.datee
+     FROM ${ACC} h
+     JOIN ${ACC} a ON a.itemdcode = h.itemdcode AND a.month = h.month AND a.isdel = false AND a.mjcdocno IS NULL
+     WHERE h.docno = $1 AND h.isdel = false AND h.mjcdocno IS NULL
+     ORDER BY a.docno`,
     [docno]
-  );
-  if (!head) return null;
-  const rows = await run(
-    `SELECT docno, qty, remarks, toola, toolr, usert, datet, userc, datec, usere, datee
-     FROM ${ACC}
-     WHERE itemdcode = $1 AND isdel = false AND mjcdocno IS NULL
-     ORDER BY docno`,
-    [head.itemdcode]
   );
   if (!rows.length) return null;
   const own = rows.find((r) => Number(r.docno) === Number(docno)) || rows[rows.length - 1];
@@ -101,7 +100,7 @@ async function findDraftCard(docno, client = null) {
     docno: Number(docno),
     pjobcardno: null,
     jobcarddt: null,
-    itemdcode: Number(head.itemdcode),
+    itemdcode: Number(rows[0].itemdcode),
     status: statusLabelFromCode(JOB_CARD_STATUS_CODE.PENDING),
     status_code: JOB_CARD_STATUS_CODE.PENDING,
     remarks: own.remarks ?? null,
@@ -155,7 +154,7 @@ const resolveJcForPrimeItem = createResolveJcForItemService({
 
 export { JOB_CARD_STATUSES, JOB_CARD_STATUS_CODE, JC_SERIES, JC_SERIES_DEFAULT, JC_SERIES_KEY, statusCodeFromLabel, statusLabelFromCode };
 
-/** Linked shortages (ims_shortage.docno = prod_jc.docno) all status = Accepted (4). Alias = a prod_jc alias. */
+/** Linked shortages (ims_shortage.docno = prod_jc.docno) all Accepted (2) or Complete (5). Alias = a prod_jc alias. */
 export function shortageFullyApprovedSql(accAlias = "") {
   const doc = accAlias ? `${accAlias}.docno` : "docno";
   return `(
@@ -166,7 +165,7 @@ export function shortageFullyApprovedSql(accAlias = "") {
     AND NOT EXISTS (
       SELECT 1 FROM ${IMS_TABLES.SHORTAGE} s
       WHERE s.docno = ${doc} AND COALESCE(s.is_deleted, false) = false
-        AND s.status IS DISTINCT FROM ${SHORTAGE_STATUS.ACCEPTED}
+        AND NOT ${shortageAcceptedSql("s")}
     )
   )`;
 }
@@ -176,7 +175,11 @@ export function shortageFullyApprovedSql(accAlias = "") {
 /** Job date for list filters (jobcarddt, else created day). */
 const JC_LIST_DATE = `COALESCE(m.jobcarddt, m.datec::date)`;
 
-/** Register list (mjcnew). With `dateFilter`: from/to + can_view_days; empty → JC_REGISTER_DEFAULT_DAYS. */
+/**
+ * Register list (mjcnew). With `dateFilter`: from/to + can_view_days; empty → JC_REGISTER_DEFAULT_DAYS.
+ * `status` (e.g. "Running") → only that status, and the From/To + default-days range is NOT applied
+ * (all such job cards, any date). The user's can_view_days cap still applies.
+ */
 export async function findAllJobCards({
   approved,
   jcseriescode = JC_SERIES_DEFAULT,
@@ -184,17 +187,21 @@ export async function findAllJobCards({
   to_date = null,
   view_days = 0,
   dateFilter = false,
+  status = null,
 } = {}) {
   const where = ["m.isdel = false", "m.jcseriescode = $1"];
   const values = [Number(jcseriescode) || JC_SERIES_DEFAULT];
   if (approved === true || approved === false) where.push(`m.isapp = $${values.push(approved)}`);
 
+  const byStatus = JOB_CARD_STATUSES.find((s) => s.toLowerCase() === String(status ?? "").trim().toLowerCase());
+  if (byStatus) where.push(`m.statuscode = $${values.push(statusCodeFromLabel(byStatus))}`);
+
   if (dateFilter) {
-    const from = String(from_date || "").slice(0, 10);
-    const to = String(to_date || "").slice(0, 10);
+    const from = byStatus ? "" : String(from_date || "").slice(0, 10);
+    const to = byStatus ? "" : String(to_date || "").slice(0, 10);
     const ok = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d);
     const cap = Math.max(0, Math.floor(Number(view_days)) || 0);
-    const empty = !ok(from) && !ok(to);
+    const empty = !byStatus && !ok(from) && !ok(to);
     const back = Math.max(0, (cap || (empty ? JC_REGISTER_DEFAULT_DAYS : 0)) - 1);
     if (cap || empty) where.push(`${JC_LIST_DATE} >= CURRENT_DATE - INTERVAL '${back} days'`);
     if (empty) where.push(`${JC_LIST_DATE} <= CURRENT_DATE`);
@@ -220,7 +227,7 @@ export async function findJobCardByShortageIds(shortageIds = [], client = null) 
 
   const run = runner(client);
   const shortages = await run(
-    `SELECT s.id, s.itemdcode, s.status, a.docno AS acc_docno, a.mjcdocno
+    `SELECT s.id, s.itemdcode, s.statuscode, a.docno AS acc_docno, a.mjcdocno
      FROM ${IMS_TABLES.SHORTAGE} s
      LEFT JOIN ${ACC} a ON a.docno = s.docno AND a.isdel = false
      WHERE s.id = ANY($1::int[]) AND COALESCE(s.is_deleted, false) = false`,
@@ -234,7 +241,7 @@ export async function findJobCardByShortageIds(shortageIds = [], client = null) 
   if (accDocno) return findJobCard(accDocno, client);
 
   // Accepted but no accept row yet → create it (same rules as Accept).
-  if (!shortages.every((s) => Number(s.status) === SHORTAGE_STATUS.ACCEPTED)) return null;
+  if (!shortages.every((s) => isShortageAccepted(s.statuscode))) return null;
   const { itemMap } = await getImsMapsSafe();
   const primeOf = (d) => Number(itemMap.get(canonicalCode(d))?.primitemdcode) || Number(d);
   const primeKeys = [...new Set(shortages.map((s) => primeOf(s.itemdcode)).filter(Boolean))];
@@ -279,8 +286,10 @@ async function accDocnosByCard(cards = [], client = null) {
          OR (
            a.mjcdocno IS NULL
            AND NOT EXISTS (SELECT 1 FROM ${MJC} m WHERE m.docno = c.card AND m.isdel = false)
-           AND a.itemdcode = (
-             SELECT b.itemdcode FROM ${ACC} b WHERE b.docno = c.card AND b.isdel = false AND b.mjcdocno IS NULL
+           AND EXISTS (
+             SELECT 1 FROM ${ACC} b
+             WHERE b.docno = c.card AND b.isdel = false AND b.mjcdocno IS NULL
+               AND b.itemdcode = a.itemdcode AND b.month = a.month
            )
          )
        )`,
@@ -307,7 +316,7 @@ export async function loadQtyItemsByShortageIds(cards = [], client = null) {
   }
 
   const lines = await runner(client)(
-    `SELECT id, itemdcode, qty, remarks, docno, status
+    `SELECT id, itemdcode, qty, remarks, docno, statuscode
      FROM ${IMS_TABLES.SHORTAGE}
      WHERE COALESCE(is_deleted, false) = false AND docno = ANY($1::int[])
        AND ${shortageNotCancelledSql()}`,
@@ -326,7 +335,7 @@ export async function loadQtyItemsByShortageIds(cards = [], client = null) {
     const remarks = [];
     let allApproved = rows.length > 0;
     for (const row of rows) {
-      if (Number(row.status) !== SHORTAGE_STATUS.ACCEPTED) allApproved = false;
+      if (!isShortageAccepted(row.statuscode)) allApproved = false;
       const dcode = Number(row.itemdcode);
       qtyByItem.set(dcode, (qtyByItem.get(dcode) || 0) + (Number(row.qty) || 0));
       const r = latestRemarkText(row.remarks);
@@ -374,7 +383,7 @@ export async function insertAcceptRows({ primeKey, rows, user, mjcdocno = null, 
 
   return inTx(client, async (tx) => {
     const tool = mjcdocno ? await toolingOfJobCard(mjcdocno, tx) : {};
-    const st = mjcdocno ? ACC_STATUS.JC_CREATED : ACC_STATUS.PENDING;
+    const st = mjcdocno ? ACC_STATUS.LINKED : ACC_STATUS.PENDING;
     const docno = await nextDocno(tx);
     await tx.query(
       `INSERT INTO ${ACC}
@@ -434,11 +443,14 @@ export async function assignErpNumbersToJobCard(docno, { jobcarddt, fyid, jobcar
     return findJobCard(card.docno, client);
   }
 
-  // Lock the item's pending accepts so two saves cannot both promote them.
+  // Lock the draft's pending accepts (same item + same month) so two saves cannot both promote them.
   const pending = (
     await client.query(
-      `SELECT docno FROM ${ACC} WHERE itemdcode = $1 AND isdel = false AND mjcdocno IS NULL ORDER BY docno FOR UPDATE`,
-      [card.itemdcode]
+      `SELECT a.docno FROM ${ACC} h
+       JOIN ${ACC} a ON a.itemdcode = h.itemdcode AND a.month = h.month AND a.isdel = false AND a.mjcdocno IS NULL
+       WHERE h.docno = $1
+       ORDER BY a.docno FOR UPDATE OF a`,
+      [card.docno]
     )
   ).rows.map((r) => Number(r.docno));
   if (!pending.includes(Number(card.docno))) return null;
@@ -456,9 +468,9 @@ export async function assignErpNumbersToJobCard(docno, { jobcarddt, fyid, jobcar
   );
   await client.query(
     `UPDATE ${ACC}
-     SET mjcdocno = $1, status = $2, statuscode = $3, usere = $4, datee = NOW()
-     WHERE docno = ANY($5::int[])`,
-    [card.docno, ACC_STATUS.JC_CREATED.label, ACC_STATUS.JC_CREATED.code, who, pending]
+     SET mjcdocno = $1, status = $2, statuscode = $3
+     WHERE docno = ANY($4::int[])`,
+    [card.docno, ACC_STATUS.LINKED.label, ACC_STATUS.LINKED.code, pending]
   );
   return findJobCard(card.docno, client);
 }
@@ -507,14 +519,20 @@ export async function updateJobCard(docno, fields = {}, client = null) {
      WHERE docno = $1 AND isdel = false`,
     [card.docno, ...keys.map((k) => paired[k])]
   );
+
+  // Job card status changed → shortage lines follow (Complete ↔ Accepted)
+  if (!card.is_draft && paired.status_code != null) {
+    const isComplete = Number(paired.status_code) === JOB_CARD_STATUS_CODE.COMPLETE;
+    await syncShortageCompleteForJobCard(card.docno, isComplete, client);
+  }
   return findJobCard(card.docno, client);
 }
 
 /**
- * Delete a card — linked shortages go back to New Shortage (status Approved, docno cleared),
- * accept rows are soft-deleted, the job card row is removed (plan lines cascade).
+ * Delete a card — linked shortages go back to New Shortage (statuscode Approved, docno cleared),
+ * accept rows (prod_jc) and the job card row are hard-deleted (plan lines cascade).
  */
-export async function hardDeleteJobCard(docno, client = null, user = null) {
+export async function hardDeleteJobCard(docno, client = null) {
   const card = await findJobCard(docno, client);
   if (!card) return null;
   const run = runner(client);
@@ -523,17 +541,44 @@ export async function hardDeleteJobCard(docno, client = null, user = null) {
   if (acc.length) {
     await run(
       `UPDATE ${IMS_TABLES.SHORTAGE}
-       SET status = $2, docno = NULL, approved = true
+       SET statuscode = $2, status = $3, docno = NULL
        WHERE docno = ANY($1::int[]) AND COALESCE(is_deleted, false) = false`,
-      [acc, SHORTAGE_STATUS.APPROVED]
+      [acc, SHORTAGE_STATUS.APPROVED, shortageStatusText(SHORTAGE_STATUS.APPROVED)]
     );
-    await run(
-      `UPDATE ${ACC} SET isdel = true, userd = $2, dated = NOW(), mjcdocno = NULL WHERE docno = ANY($1::int[])`,
-      [acc, user || "system"]
-    );
+    // Hard delete the accept rows (no soft delete) — the job card row goes right after.
+    await run(`DELETE FROM ${ACC} WHERE docno = ANY($1::int[])`, [acc]);
   }
   if (!card.is_draft) await run(`DELETE FROM ${MJC} WHERE docno = $1`, [card.docno]);
   return card;
+}
+
+/**
+ * Job card status → its shortage lines (ims_shortage.docno → prod_jc.docno, prod_jc.mjcdocno = job card).
+ *   Job card Complete          → Accepted (2) lines become Complete (5)
+ *   Job card not Complete again → Complete (5) lines go back to Accepted (2)
+ * Example: syncShortageCompleteForJobCard(120, true) → every accepted line of job card 120 = "complete".
+ */
+export async function syncShortageCompleteForJobCard(mjcdocno, isComplete, client = null) {
+  if (!mjcdocno) return;
+
+  let fromCode = SHORTAGE_STATUS.ACCEPTED;
+  let toCode = SHORTAGE_STATUS.COMPLETE;
+  if (!isComplete) {
+    fromCode = SHORTAGE_STATUS.COMPLETE;
+    toCode = SHORTAGE_STATUS.ACCEPTED;
+  }
+
+  await runner(client)(
+    `UPDATE ${IMS_TABLES.SHORTAGE} s
+     SET statuscode = $2, status = $3
+     FROM ${ACC} a
+     WHERE a.docno = s.docno
+       AND a.mjcdocno = $1
+       AND a.isdel = false
+       AND s.statuscode = $4
+       AND COALESCE(s.is_deleted, false) = false`,
+    [mjcdocno, toCode, shortageStatusText(toCode), fromCode]
+  );
 }
 
 /* ───────────────────────── Accept / Reject (Shortage → Prime Item) ───────────────────────── */
@@ -616,9 +661,9 @@ export async function applyShortageDecisionToJobCards({
   // Pending accepts of these items go back to Tooling Pending.
   await run(
     `UPDATE ${ACC}
-     SET toola = NULL, toolr = NULL, usert = NULL, datet = NULL, usere = $2, datee = NOW()
+     SET toola = NULL, toolr = NULL, usert = NULL, datet = NULL
      WHERE isdel = false AND mjcdocno IS NULL AND itemdcode = ANY($1::int[])`,
-    [keys, who]
+    [keys]
   );
   return { count: keys.length, createdDocnos: [] };
 }
@@ -630,7 +675,8 @@ export async function listJobCardsForTooling(register) {
   return dbQuery(
     `SELECT DISTINCT ON (a.itemdcode)
         COALESCE(a.mjcdocno, a.docno) AS docno, m.pjobcardno, COALESCE(m.jcseriescode, ${JC_SERIES_DEFAULT}) AS jcseriescode,
-        a.itemdcode AS item_dcode, a.toola AS approved, a.toolr AS remark, a.usert AS tooling_by, a.datet AS tooling_at
+        a.itemdcode AS item_dcode, a.toola AS approved, a.toolr AS remark, a.usert AS tooling_by, a.datet AS tooling_at,
+        SUM(a.qty) OVER (PARTITION BY a.itemdcode, a.mjcdocno)::float AS saved_qty -- qty stored in prod_jc (same job card / same open drafts)
      FROM ${ACC} a
      LEFT JOIN ${MJC} m ON m.docno = a.mjcdocno AND m.isdel = false
      WHERE a.isdel = false AND ${shortageFullyApprovedSql("a")} AND a.toola IS ${register ? "NOT " : ""}NULL
@@ -662,7 +708,7 @@ export async function saveJobCardTooling({ primeKey, tooling, remark, user }) {
   if (!docnos.length) return null;
   const rows = await dbQuery(
     `UPDATE ${ACC}
-     SET toola = $2, toolr = $3, usert = $4, datet = NOW(), usere = $4, datee = NOW()
+     SET toola = $2, toolr = $3, usert = $4, datet = NOW()
      WHERE docno = ANY($1::int[])
      RETURNING docno, itemdcode`,
     [docnos, tooling, remark ?? null, user ?? null]
@@ -670,15 +716,15 @@ export async function saveJobCardTooling({ primeKey, tooling, remark, user }) {
   return rows[0] ?? null;
 }
 
-export async function resetJobCardToolingToPending({ primeKey, user }) {
+export async function resetJobCardToolingToPending({ primeKey }) {
   const docnos = await toolingTargetDocnos(primeKey, { decidedOnly: true });
   if (!docnos.length) return null;
   const rows = await dbQuery(
     `UPDATE ${ACC}
-     SET toola = NULL, toolr = NULL, usert = NULL, datet = NULL, usere = $2, datee = NOW()
+     SET toola = NULL, toolr = NULL, usert = NULL, datet = NULL
      WHERE docno = ANY($1::int[])
      RETURNING docno, itemdcode`,
-    [docnos, user ?? null]
+    [docnos]
   );
   return rows[0] ?? null;
 }
@@ -753,3 +799,25 @@ export async function findPrimeProcess(itemDcode) {
 
 
 
+
+/**
+ * Register → Shortage Log: every prod_jc accept row (deleted ones too), newest first.
+ * Date filter on the accept date (datec). items = its shortage lines: [{ item_code: "HN013TW", qty: 4352 }, …]
+ */
+export async function listShortageLog({ fromDate = null, toDate = null } = {}) {
+  return dbQuery(
+    `SELECT a.docno, a.itemdcode, a.month, a.qty, a.mjcdocno, a.status, a.statuscode, a.remarks,
+            a.toola, a.toolr, a.usert, a.datet, a.userc, a.datec, a.usere, a.datee,
+            a.usera, a.datea, a.isdel, a.userd, a.dated,
+            jc.pjobcardno AS job_card_no,
+            (SELECT COALESCE(json_agg(json_build_object('item_code', x.itemcode, 'qty', x.qty) ORDER BY x.itemcode), '[]'::json)
+             FROM (SELECT MAX(s.itemcode) AS itemcode, SUM(s.qty)::float AS qty FROM ${IMS_TABLES.SHORTAGE} s
+                   WHERE s.docno = a.docno AND COALESCE(s.is_deleted, false) = false GROUP BY s.itemdcode) x) AS items
+     FROM ${ACC} a
+     LEFT JOIN ${MJC} jc ON jc.docno = a.mjcdocno
+     WHERE ($1::date IS NULL OR a.datec::date >= $1::date)
+       AND ($2::date IS NULL OR a.datec::date <= $2::date)
+     ORDER BY a.docno DESC`,
+    [fromDate, toDate]
+  );
+}

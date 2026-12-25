@@ -30,6 +30,12 @@ export function hasIssueRmMappedPermission(user) {
   return parseRmstoreSpecialPermissions(user)?.issue_rm_mapped === true;
 }
 
+/** Add extra QC specs on an approved QC check. */
+export function hasQcExtraSpecPermission(user) {
+  if (isSuperAdminUser(user)) return true;
+  return Boolean(parseRmstoreSpecialPermissions(user)?.qc_extra_spec);
+}
+
 /** Submit in-process rejection (authorize permission still required to approve). */
 export function hasInProcessRejectionPermission(user) {
   if (isSuperAdminUser(user)) return true;

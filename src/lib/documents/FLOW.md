@@ -55,7 +55,7 @@ listActive(ref, { metadata: true })
 | `rm_mrn_portal` | `rmstore_mrn` | `uid` | `tc_file`, `rmtc_file` (slots) | `uploads/rmstore/tc`, `uploads/rmstore/rmtc` |
 | `rm_stock_adjustment` | `rmstore_stock_adjustment` | `adjustment_id` | `tc_file`, `rmtc_file` (slots) | same as MRN |
 | `rm_qc_check` | `rmstore_qc_check` | `qc_check_uid` | `doc_files` | `uploads/rmstore/qc` |
-| `rm_in_process_request` | `rmstore_in_process_request` | `ipr_uid` | `doc_files` | `uploads/rmstore/ipr` |
+| `rm_in_process_request` | `rmstore_in_process_request` | `docno` | `docfile` | `uploads/rmstore/ipr` |
 | `invoice_receiving` | `ims_gate_entry` | `uid` | `doc_files` | `uploads/ims/invoice-receiving` |
 | `eng_machine_master` | `eng_machine_master` | `id` | `doc_files` | `uploads/eng/machine` |
 | `tasks` | `task_chat` | `chat_id` | `doc_files` | `uploads/task_tasks/chat` |

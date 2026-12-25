@@ -7,7 +7,7 @@
  *   task_*    — Task app tables only
  *   rmstore_* — RM Store app tables only
  *   hrms_*    — HRMS app tables only
- *   purchase_* — Purchase app tables only
+ *   pur_*     — Purchase app tables only
  *   prod_*      — Production app tables only
  *   eng_*       — Engineering app tables only
  *
@@ -25,7 +25,7 @@ export const TABLE_PREFIX = {
   task: "task_",
   rmstore: "rmstore_",
   hrms: "hrms_",
-  purchase: "purchase_",
+  purchase: "pur_",
   production: "prod_",
   engineering: "eng_",
 };
@@ -116,6 +116,7 @@ export const DB_TABLES = {
     "rmstore_issue_request",
     "rmstore_issue_request_job_card",
     "rmstore_in_process_request",
+    "rmstore_in_process_shop_floor",
     "rmstore_out_entry",
     "rmstore_out_entry_scanned_coil",
     "rmstore_stock_adjustment",
@@ -136,7 +137,10 @@ export const DB_TABLES = {
     "hrms_job_comment",
   ],
 
-  purchase: [],
+  /** Purchase application tables. */
+  purchase: [
+    "pur_bop_shortage",
+  ],
   /** Production application tables. */
   production: [
     "prod_jc",

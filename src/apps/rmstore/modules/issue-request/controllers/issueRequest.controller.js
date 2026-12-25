@@ -3,13 +3,14 @@ import { ISSUE_REQUEST_MACHINE_JOB_CARD_LOCK } from "../../../lib/config/app.con
 import { replaceIssueRequestJobCards } from "../models/issueRequestJobCard.model.js";
 import { findProductions } from "../../production/models/productionMaster.model.js";
 import { normalizeRmItemCodeKey, normalizeRmItems, productionAllowedRmCodes, rmFieldList } from "../../production/utils/productionRmHelpers.js";
-import { loadMappedItems, mergeProductionSnapshot } from "../../production/utils/erpItems.js";
+import { mergeProductionSnapshot } from "../../production/utils/erpItems.js";
 import { hasIssueRmMappedPermission, isSuperAdminUser } from "../../../lib/utils/rmstoreSpecialPermissions.js";
 import { findCoilByUid } from "../../coil/models/coil.model.js";
 import { isCoilEligibleForIssueRequest } from "../../../lib/utils/coilQcEligibility.js";
+import { findQcCheck, extraSpecFailReason } from "../../qc-check/models/qcCheck.model.js";
 import { extractListParams, sanitizeFilters } from "../../../../core/lib/utils/query/queryHelper.js";
 import { sanitizeSearch } from "../../../../core/lib/utils/helper/helper.js";
-import { applyApprovalUpdateFields, applyApprovalWorkflow, auditUserName, normalizeApprovedInput } from "../../../../core/lib/utils/auth/approval.js";
+import { applyApprovalUpdateFields, auditUserName, normalizeApprovedInput } from "../../../../core/lib/utils/auth/approval.js";
 import { parsePositiveIntId } from "../../../../core/lib/utils/query/parseId.js";
 import { assertIssueRequestCoilsAvailable, buildAvailableCoilsForIssue, lockCoilUidsForReserve } from "../utils/stock/issueRequestCoilReserve.js";
 import { createRmstoreActivityLogger } from "../../../lib/utils/activity/logRmstoreActivity.js";
@@ -59,6 +60,7 @@ async function resolveCoils(coilInputs, { allowedRmItemCodes = null, allowedRmIt
       const status = String(coil.status || "active").toLowerCase();
       const saAdd = coil.sa_id != null && String(coil.sa_entry_type || "").toLowerCase() === "stock_in";
       const qc = String(coil.qc_check_status || "").trim().toLowerCase();
+      const extraFail = qc === "failed" && coil.qc_uid ? extraSpecFailReason(await findQcCheck(coil.qc_uid)) : null;
       const reason =
         status !== "active"
           ? `Its current status is ${status}.`
@@ -68,6 +70,8 @@ async function resolveCoils(coilInputs, { allowedRmItemCodes = null, allowedRmIt
                 coil.sa_id == null &&
                 String(coil.mrn_uid || "").trim()
               ? "Approve stickers in MRN Portal first."
+              : extraFail
+                ? `${extraFail}.`
               : qc
                 ? `QC Check status is ${qc}. Pass QC in MRN Portal flow first.`
                 : "Approve MRN stickers and complete QC Check first.";

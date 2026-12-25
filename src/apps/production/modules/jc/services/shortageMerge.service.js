@@ -29,7 +29,7 @@ import { calcJobCardProductionTime } from "../jobCardProductionTime.js";
 import { getImsMapsSafe, canonicalCode } from "../../../../ims/lib/utils/erp-api/lookup/imsLookup.js";
 import { sqlDocDtText } from "../../../../ims/modules/box/utils/inventory/boxInventorySql.js";
 import { primeStatusSql } from "../../shortage/utils/primeItemShortage.js";
-import { SHORTAGE_STATUS, appendRemark, shortageNotCancelledSql } from "../../../../ims/modules/shortage/shortageStatus.js";
+import { SHORTAGE_STATUS, appendRemark, shortageNotCancelledSql, shortageStatusText } from "../../../../ims/modules/shortage/shortageStatus.js";
 
 /**
  * Merge only while Stage 1 is not complete:
@@ -248,10 +248,10 @@ export async function mergeShortageIntoJobCard({ docno, primeKey, shortageIds, r
     const updated = await run(
       client,
       `UPDATE ${IMS_TABLES.SHORTAGE} s
-       SET status = $2, remarks = $3::jsonb, approved = true, updated_by = $4, updated_at = NOW()
+       SET statuscode = $2, status = $6, remarks = $3::jsonb, updated_by = $4, updated_at = NOW()
        WHERE s.id = $5 AND ${FREE_PENDING_SQL}
        RETURNING s.id, s.qty, s.itemdcode, to_char(date_trunc('month', s.month), 'YYYY-MM-DD') AS mon`,
-      [ids, SHORTAGE_STATUS.ACCEPTED, JSON.stringify(nextRemarks), user || "system", row.id]
+      [ids, SHORTAGE_STATUS.ACCEPTED, JSON.stringify(nextRemarks), user || "system", row.id, shortageStatusText(SHORTAGE_STATUS.ACCEPTED)]
     );
     if (!updated.length) {
       throw mergeError("Some shortage entries were already accepted or merged. Please refresh the list and try again.");

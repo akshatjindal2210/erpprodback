@@ -1,4 +1,4 @@
-import { findQcRejections, findQcRejection, findIncompleteRejectionRegisters, findActiveRejectionByIprUid, insertQcRejection, updateQcRejection, softDeleteQcRejection, attachRejectionCoils, hasApprovedRejectionStoreOut, isMrnPortalRejectionRow, permanentlyRemoveUnusedMrnPortalRejection } from "../models/rmRejection.model.js";
+import { findQcRejections, findQcRejection, findIncompleteRejectionRegisters, findRejectionBillMatchFields, findActiveRejectionByIprUid, insertQcRejection, updateQcRejection, softDeleteQcRejection, attachRejectionCoils, hasApprovedRejectionStoreOut, isMrnPortalRejectionRow, permanentlyRemoveUnusedMrnPortalRejection } from "../models/rmRejection.model.js";
 import { findInProcessRequest, findInProcessRejectionsPendingRejection, normalizeRequestType, IPR_DOWNSTREAM, IPR_REQUEST_TYPE } from "../../in-process-request/models/inProcessRequest.model.js";
 import { findCoilByUid, findCoilUidsByQcCheck, linkCoilsToRejectionRegister, revertCoilsFromRejectionRegister, findCoils, updateCoilsAfterQcReject, clearCoilsForRejectionStoreOut } from "../../coil/models/coil.model.js";
 import { findQcCheck, findFailedQcChecksPendingRejection, reopenQcChecksForRejection, linkFailedQcChecksToRejection } from "../../qc-check/models/qcCheck.model.js";
@@ -187,6 +187,27 @@ function billMatchKey(src, side) {
   return parts.every(Boolean) ? parts.join("|") : null;
 }
 
+/** qc_reject_uid → Set of match keys, one per supplier / item on the rejection (multi-item rejections get several). */
+async function rejectionMatchKeysById(rejections = []) {
+  const byId = new Map();
+  for (const r of rejections) {
+    const id = Number(r?.qc_reject_uid);
+    if (!Number.isFinite(id)) continue;
+    const own = billMatchKey(r, "rejection");
+    byId.set(id, new Set(own ? [own] : []));
+  }
+  const fields = await findRejectionBillMatchFields([...byId.keys()]);
+  for (const f of fields) {
+    const key = billMatchKey({ vendor_acc_code: f.acc_code, match_item_dcode: f.item_dcode }, "rejection");
+    if (key) byId.get(Number(f.qc_reject_uid))?.add(key);
+  }
+  return byId;
+}
+
+async function rejectionMatchKeys(rejection) {
+  return (await rejectionMatchKeysById([rejection])).get(Number(rejection?.qc_reject_uid)) || new Set();
+}
+
 /** Live IMS bills usable for RM Rejection (salecat 2). */
 async function loadRejectionBills() {
   const records = await fetchFromIMS("invfnote");
@@ -198,11 +219,11 @@ const isGreenBill = (b) => String(b?.status ?? "").trim().toLowerCase() === "gre
 /** Save guard (IMS style): a normal user may attach only Green bills matching BILL_MATCH_FIELDS. Returns an error message or null. */
 async function billNotAllowedMessage(req, rejection, billNos) {
   if (isSuperAdminReq(req)) return null;
-  const key = billMatchKey(rejection, "rejection");
-  if (!key) return "This rejection has no supplier / item to match a bill.";
+  const keys = await rejectionMatchKeys(rejection);
+  if (!keys.size) return "This rejection has no supplier / item to match a bill.";
   const bills = await loadRejectionBills();
   for (const no of String(billNos || "").split(",").map((s) => s.trim()).filter(Boolean)) {
-    const ok = bills.some((b) => normalizeImsBillNo(b) === no && isGreenBill(b) && billMatchKey(b, "bill") === key);
+    const ok = bills.some((b) => normalizeImsBillNo(b) === no && isGreenBill(b) && keys.has(billMatchKey(b, "bill")));
     if (!ok) return `Bill ${no} is not a Green bill for this rejection's supplier / item.`;
   }
   return null;
@@ -214,18 +235,24 @@ async function enrichPendingMatchedInvfnoteBills(rows = []) {
   if (!needs) return rows;
 
   const billByKey = new Map();
+  let keysById = new Map();
   try {
     for (const b of await loadRejectionBills()) {
       const key = billMatchKey(b, "bill");
       if (key && isGreenBill(b) && !billByKey.has(key)) billByKey.set(key, b);
     }
+    keysById = await rejectionMatchKeysById(
+      rows.filter((r) => r?.pending_source === "awaiting_bill" && !String(r?.bill_no || "").trim())
+    );
   } catch {
     /* IMS down — no auto-match */
   }
 
   return rows.map((row) => {
     if (row?.pending_source !== "awaiting_bill" || String(row?.bill_no || "").trim()) return row;
-    const bill = billByKey.get(billMatchKey(row, "rejection"));
+    const keys = keysById.get(Number(row.qc_reject_uid)) || new Set();
+    const key = [...keys].find((k) => billByKey.has(k));
+    const bill = key ? billByKey.get(key) : null;
     return {
       ...row,
       matched_bill_no: bill ? normalizeImsBillNo(bill) : null,
@@ -1015,7 +1042,7 @@ export const updateQcRejectionBill = async (req, res) => {
     const previous = existing.bill_no === null || existing.bill_no === undefined
         ? null
         : String(existing.bill_no).trim() || null;
-    const previousDt = existing.bill_dt ? String(existing.bill_dt) : null;
+    const previousDt = toYmd(existing.bill_dt);
 
     const bill_no =
       req.body?.bill_no === null || req.body?.bill_no === undefined
@@ -1029,7 +1056,7 @@ export const updateQcRejectionBill = async (req, res) => {
         ? null
         : String(req.body.bill_dt).trim() || null;
     if (!billDtProvided && bill_no) {
-      bill_dt = bill_no === previous ? existing.bill_dt ?? null : await lookupImsBillDt(bill_no);
+      bill_dt = bill_no === previous ? previousDt : await lookupImsBillDt(bill_no);
     }
 
     const isUpdate = Boolean(previous);
@@ -1102,6 +1129,16 @@ function normalizeImsBillNo(record) {
   return String(raw ?? "").trim();
 }
 
+/** TIMESTAMP column (pg → local Date) or date string → `YYYY-MM-DD`; null when empty. */
+function toYmd(v) {
+  if (v == null || v === "") return null;
+  if (v instanceof Date) {
+    if (Number.isNaN(v.getTime())) return null;
+    return `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, "0")}-${String(v.getDate()).padStart(2, "0")}`;
+  }
+  return String(v).trim().slice(0, 10) || null;
+}
+
 /** IMS billdt e.g. `24-09-2026 10:17` or ISO → `YYYY-MM-DD`. */
 function normalizeImsBillDt(record) {
   const raw = record?.billdt ?? record?.bill_dt ?? record?.BillDt ?? null;
@@ -1141,20 +1178,19 @@ export const getQcRejectionBillNumbersViews = async (req, res) => {
     const page = Math.max(1, Number(req.body?.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(req.body?.limit) || 50));
 
-    let matchKey = null;
+    let matchKeys = null;
     if (!isSuperAdminReq(req)) {
       const rejectId = parsePositiveIntId(req.body?.qc_reject_uid);
       const rejection = rejectId ? await findQcRejection(rejectId) : null;
-      matchKey = rejection ? billMatchKey(rejection, "rejection") : null;
-      if (!matchKey) return res.json({ success: true, data: [], total: 0 });
+      matchKeys = rejection ? await rejectionMatchKeys(rejection) : new Set();
+      if (!matchKeys.size) return res.json({ success: true, data: [], total: 0 });
     }
 
     const seen = new Set();
     const rows = [];
     for (const b of await loadRejectionBills()) {
       const bill_no = normalizeImsBillNo(b);
-      if (seen.has(bill_no) || (matchKey && billMatchKey(b, "bill") !== matchKey)) continue;
-      seen.add(bill_no);
+      if (seen.has(bill_no) || (matchKeys && !matchKeys.has(billMatchKey(b, "bill")))) continue;
 
       const bill_dt = normalizeImsBillDt(b);
       const acc_name = String(b.acc_name ?? "").trim() || null;
@@ -1171,6 +1207,7 @@ export const getQcRejectionBillNumbersViews = async (req, res) => {
         .filter(Boolean)
         .join(" · ");
       if (search && !`${bill_no} ${option_sub_label} ${status ?? ""}`.toLowerCase().includes(search)) continue;
+      seen.add(bill_no);
 
       rows.push({ id: bill_no, bill_no, bill_dt, option_sub_label, acc_name, item_code, itqty: qty, status, is_green: isGreenBill(b) });
     }

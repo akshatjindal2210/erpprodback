@@ -94,6 +94,12 @@ export const backfillIrErpToGate = () => safe("IR ERP → gate", runImportErpInv
 /** v4.1.5 Shortage.grpname from IMS. */
 export { default as backfillShortageGrpname } from "../migrations/v4.1.5/shortageGrpname.mjs";
 
-/** v5.0.0 old file paths → documents (`<uuid>.<ext>`). Auto while the version is 5.0.0; run manually after a version bump if needed. */
+/** v5.0.0 old file paths → documents (`<uuid>.<ext>`). Auto while the version is 5.0.0; run manually after the version bump if needed. */
 export { default as backfillDocFiles } from "../migrations/v5.0.0/docFileBackfill.js";
+
+/** v5.2.16 IPR: refresh `rmstore_in_process_shop_floor` + `docno` seq. Also runs inside `03_rmstoreInProcessRequest.js` on boot. */
+export {
+  syncRmstoreInProcessShopFloor,
+  syncRmstoreInProcessRequestDocnoSeq,
+} from "./rmstoreInProcessShopFloorSync.js";
 

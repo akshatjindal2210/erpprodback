@@ -83,16 +83,6 @@ export async function closeJob(req, res) {
   }
 }
 
-export async function cloneJob(req, res) {
-  try {
-    const docno = await Service.cloneJob(Service.accessOf(req), req.body?.docno);
-    logRecruit(req, "create", docno, { record: "job", cloned_from: docnoOf(req) });
-    return res.json({ success: true, message: "Job cloned and sent for approval.", data: { docno } });
-  } catch (err) {
-    return sendError(res, err, "cloneJob");
-  }
-}
-
 export async function deleteJob(req, res) {
   try {
     await Service.deleteJob(Service.accessOf(req), req.body?.docno);

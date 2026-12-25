@@ -1,6 +1,6 @@
 import { findShortages, findShortage, insertShortage, updateShortages, deleteShortages } from "../models/shortage.model.js";
-import { normalizeShortageMonth, SHORTAGE_BULK_IMPORT_TYPES, SHORTAGE_LIST_TYPES, SHORTAGE_TYPES, fromDateSql } from "../shortage.config.js";
-import { SHORTAGE_STATUS, syncStatusFromApproved } from "../../../../ims/modules/shortage/shortageStatus.js";
+import { normalizeShortageMonth, SHORTAGE_BULK_IMPORT_TYPES, SHORTAGE_LIST_TYPES, SHORTAGE_TYPES } from "../shortage.config.js";
+import { SHORTAGE_STATUS, isOpenOldLine, openOldMonthSql, openOnlySql, applyApprovedToStatus, isShortageApproved, shortageApprovedQtySql, latestRemarkText, shortageLockedMessage, shortageStatusText } from "../../../../ims/modules/shortage/shortageStatus.js";
 import { logActivity } from "../../../../core/lib/utils/activity/logActivity.js";
 import { getCrudModuleConfig } from "../../../../core/lib/config/crud/crudModules.js";
 import { extractListParams, sanitizeFilters } from "../../../../core/lib/utils/query/queryHelper.js";
@@ -61,7 +61,8 @@ export async function enrichShortageRows(rows = []) {
     const info = itemMap.get(canonicalCode(row.itemdcode)) || {};
     const gweight = info.gweight ?? null;
     const item_weight = gweight ?? info.weight ?? null;
-    const patch = { item_weight, gweight };
+    // remarks → latest remark text (UI shows text, not the JSON history)
+    const patch = { item_weight, gweight, remarks: latestRemarkText(row.remarks) || null };
     return saved != null && String(saved).trim() !== ""
       ? { ...row, grpname: String(saved).trim(), ...patch }
       : { ...row, ...patch };
@@ -282,7 +283,7 @@ async function applyShortageApproval(data, { mode, req, existing, autoApprove = 
     data.approved = true;
     data.approved_by = auditUserName(req) || "system";
     data.approved_at = new Date();
-    syncStatusFromApproved(data, existing);
+    applyApprovedToStatus(data, existing);
     return data;
   }
 
@@ -297,7 +298,7 @@ async function applyShortageApproval(data, { mode, req, existing, autoApprove = 
       data.approved_by = null;
       data.approved_at = null;
     }
-    syncStatusFromApproved(data, null);
+    applyApprovedToStatus(data, null);
     return data;
   }
 
@@ -333,11 +334,11 @@ async function applyShortageApproval(data, { mode, req, existing, autoApprove = 
     fields: data,
     incomingApproved: incoming,
     hasBusinessChanges,
-    alreadyApproved: existing?.approved === true,
+    alreadyApproved: isShortageApproved(existing?.statuscode),
     auditAsName: true,
   });
 
-  syncStatusFromApproved(data, existing);
+  applyApprovedToStatus(data, existing);
   return data;
 }
 
@@ -360,7 +361,8 @@ export const getShortages = async (req, res) => {
     });
 
     const enrichedRows = await enrichShortageRows(result.data || []);
-    res.json({ success: true, ...result, data: enrichedRows });
+    // old_month → violet row on the page (open line from a month before this one)
+    res.json({ success: true, ...result, data: enrichedRows.map((row) => ({ ...row, old_month: isOpenOldLine(row) })) });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
@@ -422,6 +424,9 @@ export const updateShortage = async (req, res) => {
     if (!existing || !recordMatchesForcedGrpname(req, existing)) {
       return res.status(404).json({ success: false, message: "Not found" });
     }
+    // Accepted / Complete = Production has it → locked
+    const lockedMsg = shortageLockedMessage(existing, "edit");
+    if (lockedMsg) return res.status(409).json({ success: false, message: lockedMsg });
 
     const parsed = parseUpdatePayload(req.body);
     if (!parsed.ok) {
@@ -463,6 +468,9 @@ export const deleteShortage = async (req, res) => {
     if (!existing || !recordMatchesForcedGrpname(req, existing)) {
       return res.status(404).json({ success: false, message: "Not found" });
     }
+    // Accepted / Complete = Production has it → locked
+    const lockedMsg = shortageLockedMessage(existing, "delete");
+    if (lockedMsg) return res.status(409).json({ success: false, message: lockedMsg });
 
     await deleteShortages({ id }, { deleted_by: auditUserName(req) });
 
@@ -743,14 +751,15 @@ export const bulkCreateShortages = async (req, res) => {
         let p = 1;
         for (const row of chunk) {
           values.push(
-            `($${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}::date, NULL, true, $${p++}, $${p++}, false, $${p++}, NOW())`
+            `($${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}::date, NULL, '${shortageStatusText(SHORTAGE_STATUS.APPROVED)}', ${SHORTAGE_STATUS.APPROVED}, $${p++}, $${p++}, false, $${p++}, NOW())`
           );
           params.push(row.itemdcode, row.itemcode, row.grpname || null, type, row.qty, month, user, approvedAt, user);
         }
+        // Bulk lines are approved straight away (status 'approved', statuscode 1)
         const { rows: created } = await client.query(
           `
           INSERT INTO ${T.SHORTAGE}
-            (itemdcode, itemcode, grpname, type, qty, month, remarks, approved, approved_by, approved_at, is_deleted, created_by, created_at)
+            (itemdcode, itemcode, grpname, type, qty, month, remarks, status, statuscode, approved_by, approved_at, is_deleted, created_by, created_at)
           VALUES ${values.join(", ")}
           RETURNING id, itemdcode, qty
           `,
@@ -799,14 +808,17 @@ export const getShortageMasterList = async (req, res) => {
       : null;
 
     const values = [];
-    const where = [`s.is_deleted = false`, fromDateSql("s")]; // only entries from SHORTAGE_FROM_DATE
+    const where = [`s.is_deleted = false`];
 
     pushMasterTypeFilter(where, values, filters);
-    // Approved report totals = IMS Approved (1) + Production Accepted (4); exclude Rejected/Cancelled.
+    // Default view: open entries only (Complete lines leave the report)
+    const openSql = openOnlySql(filters.open_only, "s");
+    if (openSql) where.push(openSql);
+    // Approved report totals = Approved (1) + Accepted (2) + Complete (5); exclude Rejected/Cancelled.
     if (approved === true) {
-      where.push(`s.status IN (${SHORTAGE_STATUS.APPROVED}, ${SHORTAGE_STATUS.ACCEPTED})`);
+      where.push(shortageApprovedQtySql("s"));
     } else if (approved === false) {
-      where.push(`s.status = ${SHORTAGE_STATUS.PENDING}`);
+      where.push(`s.statuscode = ${SHORTAGE_STATUS.PENDING}`);
     }
     if (fromDate) {
       values.push(fromDate.slice(0, 10));
@@ -833,6 +845,7 @@ export const getShortageMasterList = async (req, res) => {
          MAX(NULLIF(TRIM(s.itemcode), '')) AS itemcode,
          MAX(NULLIF(TRIM(s.grpname), '')) AS grpname,
          COUNT(*)::int AS entry_count,
+         bool_or(${openOldMonthSql("s")}) AS old_month,
          COALESCE(SUM(COALESCE(s.qty, 0)), 0)::float AS total_shortage_qty,
          COALESCE(SUM(CASE WHEN s.type = 'PPC' THEN COALESCE(s.qty, 0) ELSE 0 END), 0)::float AS qty_ppc,
          COALESCE(SUM(CASE WHEN s.type = 'WIP' THEN COALESCE(s.qty, 0) ELSE 0 END), 0)::float AS qty_wip,
@@ -861,6 +874,7 @@ export const getShortageMasterList = async (req, res) => {
         const produced = Number(producedMap.get(`${code}|${ym}`) || 0);
         return {
           id: `master-${r.itemdcode}-${ym}`,
+          old_month: Boolean(r.old_month),
           itemdcode: r.itemdcode,
           itemcode: r.itemcode || String(r.itemdcode),
           grpname: r.grpname || null,

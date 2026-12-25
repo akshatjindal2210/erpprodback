@@ -6,7 +6,7 @@ Hiring inside HRMS: a job requirement is raised, approved (= published), candida
 
 | Menu | URL | Code | What it does |
 |---|---|---|---|
-| Job Openings | `/hrms/dashboard/job-openings` | `HJO` | Job list (New · Edit · View · Approve · Delete · Clone · Close · Reopen). View opens the job page `?job=<docno>` (Task-style: job list, details, Chat, Applications, timeline). Job page: top dropdown switches the job; left = that job's applications (filter Active = applied / shortlisted / interview by default, first one picked); middle = candidate (details, Accept / Reject / Select, interviews, feedback, history — no drawer) or Job Details tab; right = that candidate's chat (job chat when no candidate). Without Job Applications view: job list + job details + job chat. |
+| Job Openings | `/hrms/dashboard/job-openings` | `HJO` | Job list (New · Edit · View · Approve · Delete · Deactivate / Activate). New Job: type a title; matching jobs appear; pick one to fill the form, change values, save. View opens the job page `?job=<docno>` (Task-style: job list, details, Chat, Applications, timeline). Job page: top dropdown switches the job; left = that job's applications (filter Active = applied / shortlisted / interview by default, first one picked); middle = candidate (details, Accept / Reject / Select, interviews, feedback, history — no drawer) or Job Details tab; right = that candidate's chat (job chat when no candidate). Without Job Applications view: job list + job details + job chat. |
 | Job Applications | `/hrms/dashboard/job-applications` | `HJA` | All applications (New · Edit · View · Delete). View opens the application drawer (details, files, interviews, next step). |
 | Careers (public) | `/careers`, `/careers/<slug>` | — | Open jobs and the apply form of one job. |
 
@@ -16,17 +16,18 @@ Two page permissions (`mst_modules`), each with its own view / add / edit / auth
 
 | Module | view | add | edit | authorize | delete |
 |---|---|---|---|---|---|
-| `hrms_job_opening` | list, job page, discussion | new job, clone | edit before approval, close | approve / reject | delete before approval |
+| `hrms_job_opening` | list, job page, discussion | new job (fill from a matching title) | edit before approval, deactivate / activate | approve / reject | delete before approval |
 | `hrms_job_application` | list, detail, interview feedback (interviewer) | new application | edit details, stage, schedule interview | — | delete (reason required) |
 
-Super admin only: edit a job after approval (stays live), reopen a closed job.
+Super admin only: edit a job after approval (stays live).
 Candidate data on the job page (Applications tab) is sent only to users with `hrms_job_application` permission.
 
-Full rules (roles, every action, chat, feedback in chat, data flow, test list): [hrms.md](../../../../../../frontend/readme/module-flow/hrms/hrms.md) · [job-openings.md](../../../../../../frontend/readme/module-flow/hrms/job-openings.md) · [job-applications.md](../../../../../../frontend/readme/module-flow/hrms/job-applications.md).
+Full rules (roles, every action, chat, feedback in chat, data flow, test list): [hrms.md](../../../../../../frontend/readme/module-flow/hrms/hrms.md) · [job-openings.md](../../../../../../frontend/readme/module-flow/hrms/job-openings.md) · [job-applications.md](../../../../../../frontend/readme/module-flow/hrms/job-applications.md) · [careers-website.md](../../../../../../frontend/readme/module-flow/hrms/careers-website.md) (website flow, Deactivate / Activate, public API + Postman) · [recruitment-api.md](../../../../../../frontend/readme/module-flow/hrms/recruitment-api.md) (internal API: every request + response).
 
 ## Flow
 
-**Job:** `pending` → Approve → `published` (careers link) → `closed` (Close, or automatically when all positions are filled). Reject → `rejected` → edit + save → `pending` again. Super admin can reopen a closed job.
+**Job:** `pending` → Approve → `published` (careers link). Reject → `rejected` → edit + save → `pending` again.
+`published` ⇄ `closed` (shown as **Inactive**): **Deactivate** takes it off the careers page; **Activate** puts it back on the same link. Edit permission, any number of times, with an optional remark (both go to the job history). A job also deactivates by itself when all positions are filled; to activate it again, super admin first edits the job to add positions.
 
 **Application:**
 
@@ -70,7 +71,7 @@ Every file is checked by its bytes (PDF, DOC, DOCX, JPG, PNG; resume: PDF / DOC 
 
 | Base | Permission | Routes |
 |---|---|---|
-| `/api/hrms/job-openings` | `hrms_job_opening` | `jobs/list`, `jobs/get`, `jobs/create` (optional `clonefrom` + `keepfiles`: Clone opens the drawer and saves through here), `jobs/clone` (old direct copy, not used by the screens), `jobs/update`, `jobs/close`, `jobs/reopen`, `jobs/approve`, `jobs/delete`, `jobs/chat/add` (optional `appdocno`), `jobs/chat/app` (application chat + history; needs Job Applications view), `jobs/chat/delete` |
+| `/api/hrms/job-openings` | `hrms_job_opening` | `jobs/list`, `jobs/get`, `jobs/create` (optional `clonefrom` + `keepfiles`: New Job can fill from a matching title and save through here), `jobs/update`, `jobs/close`, `jobs/reopen`, `jobs/approve`, `jobs/delete`, `jobs/chat/add` (optional `appdocno`), `jobs/chat/app` (application chat + history; needs Job Applications view), `jobs/chat/delete` |
 | `/api/hrms/job-openings/helper` | calling page | `jobs` (job list for Job Applications), `masters` (dropdowns) — body `{ permission_module, permission_action }`, allow-list in `lib/config/views/jobOpeningHelperViews.js` |
 | `/api/hrms/job-applications` | `hrms_job_application` | `list`, `get`, `create`, `update`, `stage`, `delete`, `interviews/schedule`, `interviews/feedback` |
 | `/api/hrms/careers` | none (public) | `GET /`, `GET /:slug`, `POST /:slug/apply` |

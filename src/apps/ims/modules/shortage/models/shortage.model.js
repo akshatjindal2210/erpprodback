@@ -1,6 +1,6 @@
 import dbQuery from "../../../../../config/db/db.js";
 import { IMS_TABLES as T } from "../../../../../config/db/dbTables.js";
-import { SHORTAGE_STATUS, remarksForDb } from "../shortageStatus.js";
+import { SHORTAGE_STATUS, approvedFilterSql, openOnlySql, remarksForDb, shortageStatusText } from "../shortageStatus.js";
 
 /**
  * IMS Shortage — DB layer.
@@ -8,15 +8,15 @@ import { SHORTAGE_STATUS, remarksForDb } from "../shortageStatus.js";
  * Business rules (approval workflow, month normalization, grpname lookup) live in the controller.
  */
 
-const ALLOWED_FILTER_FIELDS = [ "id", "itemdcode", "type", "approved", "status", "month", "grpname", "from_date", "to_date" ];
+const ALLOWED_FILTER_FIELDS = [ "id", "itemdcode", "type", "approved", "open_only", "statuscode", "status", "month", "grpname", "from_date", "to_date" ];
 
-const ALLOWED_SORT_FIELDS = [ "id", "itemdcode", "itemcode", "grpname", "type", "qty", "month", "approved", "status", "created_at", "updated_at" ];
+const ALLOWED_SORT_FIELDS = [ "id", "itemdcode", "itemcode", "grpname", "type", "qty", "month", "statuscode", "status", "created_at", "updated_at" ];
 
-const ALLOWED_UPDATE_FIELDS = [ "itemdcode", "itemcode", "grpname", "type", "qty", "month", "remarks", "status", "approved", "approved_by", "approved_at", "updated_by", "updated_at" ];
+const ALLOWED_UPDATE_FIELDS = [ "itemdcode", "itemcode", "grpname", "type", "qty", "month", "remarks", "status", "statuscode", "approved_by", "approved_at", "updated_by", "updated_at" ];
 
 /** Audit cols store user name snapshot (not live user id). */
 const DEFAULT_FIELDS = [ "s.id", "s.itemdcode", "s.itemcode", "s.grpname", "s.type", "s.qty", "s.month", "s.remarks",
-  "s.status", "s.approved", "s.approved_by", "s.approved_at", "s.docno", "s.created_by", "s.created_at", "s.updated_by", "s.updated_at", "s.deleted_by", "s.deleted_at",
+  "s.status", "s.statuscode", "s.approved_by", "s.approved_at", "s.docno", "s.created_by", "s.created_at", "s.updated_by", "s.updated_at", "s.deleted_by", "s.deleted_at",
   "s.created_by AS created_by_name", "s.updated_by AS updated_by_name", "s.approved_by AS approved_by_name", "s.deleted_by AS deleted_by_name",
 ];
 
@@ -46,8 +46,34 @@ export const findShortages = async (options = {}) => {
       continue;
     }
 
+    // Register From / To: the day the entry was created. Example: created_from "2026-12-11", created_to "2026-12-17"
+    if (key === "created_from") {
+      values.push(String(val).slice(0, 10));
+      conditions.push(`s.created_at >= $${i++}::date`);
+      continue;
+    }
+
+    if (key === "created_to") {
+      values.push(String(val).slice(0, 10));
+      conditions.push(`s.created_at < ($${i++}::date + 1)`);
+      continue;
+    }
+
     // NORMAL FILTERS (SAFE)
     if (!ALLOWED_FILTER_FIELDS.includes(key)) continue;
+
+    // Default view: open entries only (not Complete), e.g. "s.statuscode <> 5"
+    if (key === "open_only") {
+      const sql = openOnlySql(val, "s");
+      if (sql) conditions.push(sql);
+      continue;
+    }
+
+    // "approved" is not a column any more — read it from statuscode (see approvedFilterSql)
+    if (key === "approved") {
+      conditions.push(approvedFilterSql(val, "s"));
+      continue;
+    }
 
     if (key === "grpname") {
       const needle = String(val).trim();
@@ -145,17 +171,19 @@ export const insertShortage = async (data) => {
     qty,
     month,
     remarks = null,
-    status = SHORTAGE_STATUS.PENDING,
-    approved = false,
     approved_by = null,
     approved_at = null,
     created_by,
   } = data;
 
+  // No statuscode given → pending (0)
+  let statuscode = SHORTAGE_STATUS.PENDING;
+  if (data.statuscode != null) statuscode = Number(data.statuscode);
+
   const [row] = await dbQuery(
     `INSERT INTO ${T.SHORTAGE}
-       (itemdcode, itemcode, grpname, type, qty, month, remarks, status,
-        approved, approved_by, approved_at, created_by)
+       (itemdcode, itemcode, grpname, type, qty, month, remarks, status, statuscode,
+        approved_by, approved_at, created_by)
      VALUES ($1, $2, $3, $4, $5, $6::date, $7::jsonb, $8, $9, $10, $11, $12)
      RETURNING *`,
     [
@@ -166,8 +194,8 @@ export const insertShortage = async (data) => {
       qty,
       month,
       JSON.stringify(remarksForDb(remarks)),
-      Number.isFinite(Number(status)) ? Number(status) : SHORTAGE_STATUS.PENDING,
-      Boolean(approved),
+      shortageStatusText(statuscode),
+      statuscode,
       approved_by,
       approved_at,
       created_by,

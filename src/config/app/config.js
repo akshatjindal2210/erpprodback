@@ -95,6 +95,12 @@ const config = {
   hrmsErpApi: {
     url: process.env.HRMS_ERP_API_URL || "http://192.168.1.100:3200/data/imsdata",
     hikconnectUrl: process.env.HRMS_HIKCONNECT_API_URL || "http://192.168.1.100:3200/data/hikconnect",
+    hikDevice: {
+      url: process.env.HRMS_HIK_DEVICE_URL || "http://192.168.1.137",
+      user: process.env.HRMS_HIK_DEVICE_USER || "admin",
+      password: process.env.HRMS_HIK_DEVICE_PASS || "",
+      timeoutMs: 60000,
+    },
     timeoutMs: 60000,
   },
   /** WhatsApp message API — task/template notifications (requestedData: swa | swpa) */

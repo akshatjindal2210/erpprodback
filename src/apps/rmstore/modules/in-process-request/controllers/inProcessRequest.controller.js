@@ -32,15 +32,16 @@ import {
   slimAttachmentsForStorage,
 } from "../models/inProcessRequest.model.js";
 import { toRmPublicUploadPath } from "../../../lib/middleware/upload.js";
-import { syncPathsFromList, enrichQcItemsWithDocuments } from "../../../../../lib/documents/index.js";
+import { syncPathsFromList } from "../../../../../lib/documents/index.js";
 import { MODULE as IPR_MODULE } from "../routes/inProcessRequest.routes.js";
 import { stampRmstoreUploadedFiles } from "../../../lib/utils/stampRmstoreUploadedFiles.js";
 import { extractListParams, sanitizeFilters } from "../../../../core/lib/utils/query/queryHelper.js";
 import { sanitizeSearch } from "../../../../core/lib/utils/helper/helper.js";
-import { applyApprovalUpdateFields, applyApprovalWorkflow, auditUserName, normalizeApprovedInput } from "../../../../core/lib/utils/auth/approval.js";
+import { applyApprovalUpdateFields, auditUserName, normalizeApprovedInput } from "../../../../core/lib/utils/auth/approval.js";
 import { parsePositiveIntId } from "../../../../core/lib/utils/query/parseId.js";
-import { findCoils, findCoilByUid, revertCoilsConsumed, markCoilsInProcessRejectionPending, revertCoilsInProcessRejection, restoreCoilsToShopFloorOut, releaseCoilFromIprRejectionHoldForStoreIn, processStoreInReturnCoils, revertStoreInReturnCoils, processConsumeCoils, findLatestOutUidForCoil, enrichPendingShopFloorDisplay, slimPendingShopFloorRow } from "../../coil/models/coil.model.js";
-import { findQcCheck, findQcCheckItems, findQcChecks } from "../../qc-check/models/qcCheck.model.js";
+import { findCoilByUid, revertCoilsConsumed, markCoilsInProcessRejectionPending, revertCoilsInProcessRejection, restoreCoilsToShopFloorOut, releaseCoilFromIprRejectionHoldForStoreIn, processStoreInReturnCoils, revertStoreInReturnCoils, processConsumeCoils, findLatestOutUidForCoil } from "../../coil/models/coil.model.js";
+import { findPendingShopFloor } from "../models/inProcessShopFloor.model.js";
+import { findQcCheck, findQcItemsWithDocuments, findQcChecks } from "../../qc-check/models/qcCheck.model.js";
 import { formatExpected } from "../../../lib/utils/qc/evaluateSpec.js";
 import { logCoilTransactionSafe } from "../../../lib/utils/transactions/logCoilTransaction.js";
 import { COIL_TX_TYPES } from "../../../lib/constants/coilTransactionTypes.js";
@@ -56,8 +57,6 @@ import { enrichProductionRow, normalizeRmItemCodeKey, normalizeRmItems } from ".
 import { findMachineShopFloorDifferentWireConflicts } from "../../issue-request/models/issueRequest.model.js";
 
 const MODULE = "rm_in_process_request";
-/** Same mod_type used when QC uploads are persisted to the central documents table. */
-const QC_CHECK_MODULE = "rm_qc_check";
 const log = createRmstoreActivityLogger(MODULE);
 
 async function attachQcChecksToIprRejection(data) {
@@ -84,8 +83,7 @@ async function attachQcChecksToIprRejection(data) {
     const row = await findQcCheck(id);
     if (!row) return;
     // Persist clears document_note and keeps document_id — restore paths for rejection drawers.
-    const rawItems = await findQcCheckItems(id);
-    const items = await enrichQcItemsWithDocuments(QC_CHECK_MODULE, id, rawItems || []);
+    const { items } = await findQcItemsWithDocuments(id);
     qcMap.set(id, {
       ...row,
       items: (items || []).map((it) => ({
@@ -1580,7 +1578,6 @@ export const getInProcessRequests = async (req, res) => {
       sortBy: "ipr_uid",
       order: "DESC",
     });
-    const listSurface = String(req.body?.list_surface || filters?.list_surface || "").trim().toLowerCase() || null;
     const result = await findInProcessRequests({
       filters: sanitizeFilters(filters || {}, [
         "request_type",
@@ -1594,7 +1591,6 @@ export const getInProcessRequests = async (req, res) => {
       search: sanitizeSearch(search),
       page,
       limit,
-      listSurface,
       permission: req.permission,
     });
     result.data = await enrichIprWithMachineLabels(result.data || []);
@@ -1730,18 +1726,8 @@ export const getPendingShopFloor = async (req, res) => {
       sortBy: "coil_no_uid",
       order: "ASC",
     });
-    const result = await findCoils({
-      filters: { shop_floor: true },
-      search: sanitizeSearch(search),
-      page,
-      limit,
-      sortBy: "coil_no_uid",
-      order: "ASC",
-      permission: req.permission,
-    });
-    const enriched = await enrichPendingShopFloorDisplay(result.data || []);
-    const data = enriched.map(slimPendingShopFloorRow);
-    return res.json({ success: true, ...result, data });
+    const result = await findPendingShopFloor({ search: sanitizeSearch(search), page, limit });
+    return res.json({ success: true, ...result });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
   }
@@ -2334,17 +2320,6 @@ function resolveProductionForJc(prodByFgKey, jcRow) {
     return prodByFgKey.get(`d:${itemdcode}`);
   }
   return null;
-}
-
-function sameApprovedFgProduction(prodA, prodB) {
-  if (!prodA || !prodB) return false;
-  const dA = Number(prodA.item_dcode);
-  const dB = Number(prodB.item_dcode);
-  const cA = String(prodA.item_code || "").trim().toUpperCase();
-  const cB = String(prodB.item_code || "").trim().toUpperCase();
-  if (Number.isFinite(dA) && dA > 0 && Number.isFinite(dB) && dB > 0 && dA === dB) return true;
-  if (cA && cB && cA === cB) return true;
-  return prodA === prodB;
 }
 
 /** 1-based index of this RM wire in FG production rm_items (array order). */

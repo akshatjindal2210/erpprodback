@@ -1,7 +1,7 @@
 /**
  * Prime Item helpers — used by Shortage → Prime Item tab and Maintain Job Card.
  *
- * ims_shortage.status: 1 Approved = Production pending · 4 Accepted · 2 Rejected · 3 Cancelled (hidden)
+ * ims_shortage.statuscode: 1 Approved = Production pending · 2 Accepted (+ 5 Complete) · 3 Rejected · 4 Cancelled (hidden)
  *
  * Prime item is NOT stored in the DB. It comes from the IMS item master (item → primitemdcode),
  * so the flow is:
@@ -11,14 +11,15 @@
 import dbQuery from "../../../../../config/db/db.js";
 import { IMS_TABLES, PRODUCTION_TABLES } from "../../../../../config/db/dbTables.js";
 import { canonicalCode } from "../../../../ims/lib/utils/erp-api/lookup/imsLookup.js";
-import { SHORTAGE_LIST_TYPES, fromDateSql } from "../shortage.config.js";
+import { SHORTAGE_LIST_TYPES } from "../shortage.config.js";
+import { isOldMonth } from "../../../../../platform/utils/date/shortageMonth.js";
 import { PRODUCTION_GROUP_NAME } from "../../../lib/config/groupFilter.js";
 import { enrichShortageRows } from "../controllers/shortage.controller.js";
 import { loadPrimeProcesses, JC_SERIES } from "../../jc/models/jobCard.model.js";
 import { rmItemMap } from "../../../../rmstore/modules/production/utils/erpItems.js";
 import { planRmByPrimeItems } from "../../../../engineering/modules/item-process/models/itemProcess.model.js";
 import { issueQtyKg } from "../../jc/jobCard.config.js";
-import { SHORTAGE_STATUS, latestRemarkText } from "../../../../ims/modules/shortage/shortageStatus.js";
+import { SHORTAGE_STATUS, latestRemarkText, isShortageAccepted, shortageAcceptedSql } from "../../../../ims/modules/shortage/shortageStatus.js";
 import { storeQtyByRmItemDcodes } from "../../../../rmstore/modules/issue-request/utils/stock/issueRequestCoilReserve.js";
 
 /* ───────────────────────── Status ───────────────────────── */
@@ -26,35 +27,53 @@ import { storeQtyByRmItemDcodes } from "../../../../rmstore/modules/issue-reques
 export const PRIME_STATUSES = ["pending", "accepted", "rejected"];
 
 /**
- * Production queue from numeric `status` — `a` = column prefix ("s." or "").
- * Pending = IMS Approved (1). Accepted = Production Accepted (4). Rejected = 2.
- * Cancelled (3) is not shown in Production.
+ * Production queue from `statuscode` — `a` = column prefix ("s." or "").
+ * Pending = IMS Approved (1). Accepted = Production Accepted (2) or job card Complete (5). Rejected = 3.
+ * Cancelled (4) is not shown in Production.
  */
 const STATUS_SQL = {
-  pending: (a) => `${a}status = ${SHORTAGE_STATUS.APPROVED}`,
-  accepted: (a) => `${a}status = ${SHORTAGE_STATUS.ACCEPTED}`,
-  rejected: (a) => `${a}status = ${SHORTAGE_STATUS.REJECTED}`,
+  pending: (a) => `${a}statuscode = ${SHORTAGE_STATUS.APPROVED}`,
+  accepted: (a) => `${a}statuscode IN (${SHORTAGE_STATUS.ACCEPTED}, ${SHORTAGE_STATUS.COMPLETE})`,
+  rejected: (a) => `${a}statuscode = ${SHORTAGE_STATUS.REJECTED}`,
 };
 
-/** "pending" → "s.status = 1". Pass alias "" for UPDATE statements. */
+/** "pending" → "s.statuscode = 1". Pass alias "" for UPDATE statements. */
 export function primeStatusSql(status, alias = "s") {
   const key = status === "approved" ? "accepted" : status;
   return (STATUS_SQL[key] || STATUS_SQL.pending)(alias ? `${alias}.` : "");
 }
 
+/** true when value is a real date like "2026-12-01". */
+function isValidDay(value) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value));
+}
+
 /**
- * Row → Production bucket from numeric status.
+ * Month filter → SQL conditions.
+ *   body = { from_date: "2026-12-01", to_date: "2026-12-31" }
+ *   → ["s.month >= '2026-12-01'", "s.month <= '2026-12-31'"]
+ * Nothing sent → [] (no filter, all months). Only valid dates are put in SQL, so it is safe.
+ */
+export function shortageMonthRangeSql(body = {}, alias = "s") {
+  const conditions = [];
+  if (isValidDay(body?.from_date)) conditions.push(`${alias}.month >= '${body.from_date}'`);
+  if (isValidDay(body?.to_date)) conditions.push(`${alias}.month <= '${body.to_date}'`);
+  return conditions;
+}
+
+/**
+ * Row → Production bucket from statuscode.
  * Must match `primeStatusSql` / Accept:
- *   pending  = IMS Approved (1) only — status 0 (IMS Action Pending) is NOT Production pending
- *   accepted = 4 · rejected = 2 · cancelled = 3 (hidden)
+ *   pending  = IMS Approved (1) only — 0 (IMS Action Pending) is NOT Production pending
+ *   accepted = 2 or 5 (complete) · rejected = 3 · cancelled = 4 (hidden)
  */
 export function primeStatusOf(row) {
-  const code = Number(row?.status);
+  const code = Number(row?.statuscode);
   if (code === SHORTAGE_STATUS.APPROVED) return "pending";
-  if (code === SHORTAGE_STATUS.ACCEPTED) return "accepted";
+  if (isShortageAccepted(code)) return "accepted";
   if (code === SHORTAGE_STATUS.REJECTED) return "rejected";
   if (code === SHORTAGE_STATUS.CANCELLED) return "cancelled";
-  // status 0 (IMS Pending) / unknown — not shown on Production Prime / New Shortage
+  // statuscode 0 (IMS Pending) / unknown — not shown on Production Prime / New Shortage
   return "ims_pending";
 }
 
@@ -90,38 +109,59 @@ export function shortageOnNumberedJobCardSql(alias = "s", jcseriescode = JC_SERI
  * Prefer the item's draft (pending accept, no job card yet) for Pending → New; else latest job card.
  * docno = draft accept docno (pending) or mjcnew docno. job_card_no only when pjobcardno exists (FE hides those from Pending).
  */
-export async function attachOpenJobCardNo(groups = [], jcseriescode = JC_SERIES.JC) {
+export async function attachOpenJobCardNo(groups = [], jcseriescode = JC_SERIES.JC, range = {}) {
   const primes = [...new Set(groups.map((g) => Number(g.prime_key || g.id)).filter(Boolean))];
   if (!primes.length) return;
+  // Each month has its own draft. Month filter given → keep job cards, but only drafts of that month.
+  const month = shortageMonthRangeSql(range, "a");
+  const monthSql = month.length ? `AND (a.mjcdocno IS NOT NULL OR (${month.join(" AND ")}))` : "";
+
+  // One query: every accepted prod_jc row of these items. Draft = no job card yet (mjcdocno NULL).
   const rows = await dbQuery(
-    `SELECT DISTINCT ON (a.itemdcode) a.itemdcode, COALESCE(a.mjcdocno, a.docno) AS docno, jc.pjobcardno, jc.jobcardno,
-            EXISTS (
-              SELECT 1 FROM ${PRODUCTION_TABLES.PLAN} p WHERE p.pjobcardno = jc.pjobcardno
-            ) AS jc_has_plan
+    `SELECT a.itemdcode, a.docno, a.qty, a.mjcdocno, jc.pjobcardno,
+            EXISTS (SELECT 1 FROM ${PRODUCTION_TABLES.PLAN} p WHERE p.pjobcardno = jc.pjobcardno) AS jc_has_plan
      FROM ${PRODUCTION_TABLES.JC} a
      LEFT JOIN ${PRODUCTION_TABLES.MJCNEW} jc ON jc.docno = a.mjcdocno AND jc.isdel = false
      WHERE a.isdel = false AND a.itemdcode = ANY($2::int[])
        AND (a.mjcdocno IS NULL OR jc.jcseriescode = $1)
+       ${monthSql}
        AND EXISTS (
          SELECT 1 FROM ${IMS_TABLES.SHORTAGE} s
-         WHERE s.docno = a.docno AND s.status = ${SHORTAGE_STATUS.ACCEPTED} AND COALESCE(s.is_deleted, false) = false
+         WHERE s.docno = a.docno AND ${shortageAcceptedSql("s")} AND COALESCE(s.is_deleted, false) = false
        )
-     ORDER BY a.itemdcode,
-       CASE WHEN a.mjcdocno IS NULL THEN 0 ELSE 1 END,
-       a.docno DESC`,
+     ORDER BY a.docno`,
     [Number(jcseriescode) || JC_SERIES.JC, primes]
   );
-  const byPrime = new Map((rows || []).map((r) => [Number(r.itemdcode), r]));
+
+  const byItem = new Map();
+  for (const r of rows || []) {
+    const key = Number(r.itemdcode);
+    byItem.set(key, [...(byItem.get(key) || []), r]);
+  }
+
   for (const g of groups) {
-    const jc = byPrime.get(Number(g.prime_key || g.id));
-    if (!jc) continue;
-    const no = String(jc.pjobcardno || "").trim();
+    const list = byItem.get(Number(g.prime_key || g.id));
+    if (!list) continue;
+
+    // Saved draft docno(s) + qty (still waiting for a job card).
+    const drafts = list.filter((r) => r.mjcdocno == null);
+    if (drafts.length) {
+      g.acc_docnos = drafts.map((r) => r.docno);
+      g.total_qty = sum(drafts.map((r) => r.qty)); // qty as stored in prod_jc
+      const kg = issueQtyKg(g.gweight, g.total_qty);
+      if (kg == null) delete g.total_weight_kg;
+      else g.total_weight_kg = kg;
+    }
+
+    // Draft first, else the newest job card.
+    const latest = (drafts.length ? drafts : list).at(-1);
+    const no = String(latest.pjobcardno || "").trim();
     if (no) {
       g.job_card_no = no;
       g.pjobcardno = no;
     }
-    g.docno = jc.docno;
-    g.jc_has_plan = Boolean(jc.jc_has_plan);
+    g.docno = latest.mjcdocno ?? latest.docno;
+    g.jc_has_plan = Boolean(latest.jc_has_plan);
   }
 }
 
@@ -149,12 +189,11 @@ export async function loadProductionShortages(where = []) {
     "s.is_deleted = false",
     "s.type = ANY($1::text[])", // PPC / Additional
     "LOWER(TRIM(COALESCE(s.grpname, ''))) = LOWER($2)", // Production group
-    fromDateSql("s"), // only entries from SHORTAGE_FROM_DATE
     ...where,
   ];
 
   const rows = await dbQuery(
-    `SELECT s.id, s.itemdcode, s.itemcode, s.grpname, s.type, s.qty, s.month, s.remarks, s.status, s.approved, s.created_by, s.created_at
+    `SELECT s.id, s.itemdcode, s.itemcode, s.grpname, s.type, s.qty, s.month, s.remarks, s.status, s.statuscode, s.created_by, s.created_at
      FROM ${IMS_TABLES.SHORTAGE} s
      WHERE ${conditions.join(" AND ")}
      ORDER BY s.id DESC`,
@@ -168,7 +207,9 @@ export async function loadProductionShortages(where = []) {
   for (const row of enriched) {
     const gweight = toNumberOrNull(row.gweight ?? row.item_weight);
     const weightKg = issueQtyKg(gweight, row.qty);
-    result.push({ ...row, item_weight: gweight, gweight, weight_kg: weightKg });
+    // remarks → latest remark text (the JSON history is only for the DB; UI shows text)
+    const remarks = latestRemarkText(row.remarks) || null;
+    result.push({ ...row, remarks, item_weight: gweight, gweight, weight_kg: weightKg });
   }
 
   return result;
@@ -319,7 +360,7 @@ function slimPrimeTotals(group) {
 }
 
 export function slimShortageChild(row) {
-  const status = Number(row.status);
+  const status = Number(row.statuscode);
   return compact({
     id: row.id,
     itemdcode: row.itemdcode,
@@ -331,7 +372,7 @@ export function slimShortageChild(row) {
     weight_kg: row.weight_kg ?? null,
     item_weight: row.item_weight ?? null,
     status: Number.isFinite(status) ? status : null,
-    remarks: row.remarks ?? null,
+    remarks: latestRemarkText(row.remarks) || null, // latest remark text (not the JSON history)
     accepted_remark: latestRemarkText(row.remarks) || null,
     created_by: row.created_by ?? null,
     created_at: row.created_at ?? null,
@@ -339,11 +380,29 @@ export function slimShortageChild(row) {
 }
 
 /** Shortage → Prime Item list — item-wise totals for table/drawer; line detail loads on expand. */
+/**
+ * Oldest shortage month of these lines (frontend colors old-month rows).
+ * Example: [{ month: "2026-12-01" }, { month: "2026-11-01" }] → "2026-11-01"
+ */
+function oldestMonth(lines = []) {
+  let oldest = null;
+  for (const line of lines) {
+    if (!line?.month) continue;
+    let month = line.month;
+    if (month instanceof Date) month = month.toISOString();
+    month = String(month).slice(0, 10);
+    if (!oldest || month < oldest) oldest = month;
+  }
+  return oldest;
+}
+
 export function slimPrimeGroup(group, { id, status } = {}) {
   return compact({
     ...slimPrimeTotals(group),
     id: id ?? group.id,
     entry_count: group.entry_count ?? 0,
+    // ims_shortage line ids of this prime item, e.g. [1576, 1585]
+    shortage_ids: (group.children ?? []).map((c) => c.id).sort((a, b) => a - b),
     accepted_remark: group.accepted_remark ?? null,
     item_codes: group.item_codes ?? [],
     items: (group.items ?? []).map((it) =>
@@ -359,6 +418,9 @@ export function slimPrimeGroup(group, { id, status } = {}) {
     status,
     latest_id: group.latest_id ?? null,
     created_at: group.created_at ?? null,
+    oldest_month: oldestMonth(group.children),
+    // Page flag: violet Old Month row (not Rejected)
+    old_month: status !== "rejected" && isOldMonth(oldestMonth(group.children)),
   });
 }
 
@@ -375,7 +437,7 @@ export async function loadPrimeItemChildren(primeKey, status) {
 /** Maintain Job Card pending — Tooling-sized row + ids for create. */
 export function slimJobCardPendingGroup(group) {
   const children = group.children ?? [];
-  const allAccepted = children.length > 0 && children.every((c) => Number(c.status) === SHORTAGE_STATUS.ACCEPTED);
+  const allAccepted = children.length > 0 && children.every((c) => isShortageAccepted(c.statuscode));
   return compact({
     ...slimPrimeTotals(group),
     id: String(group.prime_key),
@@ -389,6 +451,9 @@ export function slimJobCardPendingGroup(group) {
     jc_has_plan: group.jc_has_plan ?? false,
     latest_id: group.latest_id ?? null,
     created_at: group.created_at ?? null,
+    oldest_month: oldestMonth(children),
+    // Page flag: violet Old Month row
+    old_month: isOldMonth(oldestMonth(children)),
   });
 }
 

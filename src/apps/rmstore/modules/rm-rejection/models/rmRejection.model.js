@@ -56,6 +56,28 @@ export async function hasApprovedRejectionStoreOut(qc_reject_uid) {
   return Boolean(row);
 }
 
+/**
+ * Every supplier / item on each rejection (all MRNs in mrn_uids + linked coils), not just the first MRN.
+ * @returns {Promise<Array<{ qc_reject_uid: number, acc_code: number|null, item_dcode: number|null }>>}
+ */
+export async function findRejectionBillMatchFields(qc_reject_uids = []) {
+  const ids = [...new Set((qc_reject_uids || []).map(Number).filter((id) => Number.isFinite(id) && id > 0))];
+  if (!ids.length) return [];
+  return (
+    (await dbQuery(
+      `SELECT DISTINCT q.qc_reject_uid, m.acc_code, m.item_dcode
+       FROM ${TABLE} q
+       JOIN ${T.MRN} m ON m.uid::text IN (
+         SELECT NULLIF(TRIM(x), '') FROM unnest(string_to_array(COALESCE(q.mrn_uids, ''), '|')) AS x
+         UNION
+         SELECT c.mrn_uid::text FROM ${COIL_TABLE} c WHERE c.rm_uid = q.qc_reject_uid
+       )
+       WHERE q.qc_reject_uid = ANY($1::int[])`,
+      [ids]
+    )) || []
+  );
+}
+
 export async function attachRejectionCoils(rows = []) {
   if (!rows.length) return rows;
 

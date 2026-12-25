@@ -886,7 +886,6 @@ export const cancelMrnPortalRejection = async (req, res) => {
       }
     }
 
-    const user = auditUserName(req);
     const removed = await permanentlyRemoveUnusedMrnPortalRejection(rejection, { mrn_uid: uid });
     if (!removed.ok) {
       return res.status(400).json({ success: false, message: removed.message });

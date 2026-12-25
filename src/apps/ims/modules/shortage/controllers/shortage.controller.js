@@ -1,6 +1,6 @@
 import { findShortages, findShortage, insertShortage, updateShortages, deleteShortages } from "../models/shortage.model.js";
 import { normalizeShortageMonth, SHORTAGE_BULK_IMPORT_TYPES, SHORTAGE_TYPES } from "../shortage.config.js";
-import { SHORTAGE_STATUS, SHORTAGE_STATE_SQL, appendRemark, latestRemarkText, parseRemarks, statusFromFlags, syncStatusFromApproved } from "../shortageStatus.js";
+import { SHORTAGE_STATUS, buildRemarkEntry, isOpenOldLine, openOldMonthSql, SHORTAGE_STATE_SQL, appendRemark, latestRemarkText, parseRemarks, applyApprovedToStatus, isShortageApproved, setShortageStatus, shortageLockedMessage, shortageStatusText } from "../shortageStatus.js";
 import { logActivity } from "../../../../core/lib/utils/activity/logActivity.js";
 import { getCrudModuleConfig } from "../../../../core/lib/config/crud/crudModules.js";
 import { extractListParams, sanitizeFilters } from "../../../../core/lib/utils/query/queryHelper.js";
@@ -45,15 +45,14 @@ function sameMonth(a, b) {
   return normalizeShortageMonth(a, null).slice(0, 7) === normalizeShortageMonth(b, null).slice(0, 7);
 }
 
-/** API presents latest remark text; numeric status always present for UI filters/badges. */
+/** API presents latest remark text; statuscode as a number for UI filters/badges. */
 function presentShortageRow(row) {
   if (!row || typeof row !== "object") return row;
-  const status = row.status != null && Number.isFinite(Number(row.status))
-    ? Number(row.status)
-    : statusFromFlags(row.approved);
+  const statuscode = Number(row.statuscode) || SHORTAGE_STATUS.PENDING;
   return {
     ...row,
-    status,
+    statuscode,
+    status: shortageStatusText(statuscode),
     remarks: latestRemarkText(row.remarks) || null,
   };
 }
@@ -79,7 +78,7 @@ async function enrichShortageRows(rows = []) {
 }
 
 /** Append to remarks JSON when UI latest text changes; otherwise leave history alone. */
-function applyRemarksUpdate(data, existing, { by, status } = {}) {
+function applyRemarksUpdate(data, existing, { by } = {}) {
   if (data.remarks === undefined) return data;
   const incoming = data.remarks == null ? "" : String(data.remarks).trim();
   const prevLatest = latestRemarkText(existing?.remarks);
@@ -91,9 +90,9 @@ function applyRemarksUpdate(data, existing, { by, status } = {}) {
     data.remarks = parseRemarks(existing?.remarks);
     return data;
   }
-  const code = status != null
-    ? status
-    : (data.status ?? statusFromFlags(data.approved ?? existing?.approved));
+  // New statuscode of this save, else the row's current one
+  let code = Number(existing?.statuscode) || SHORTAGE_STATUS.PENDING;
+  if (data.statuscode != null) code = data.statuscode;
   data.remarks = appendRemark(existing?.remarks, { remark: incoming, status: code, by: by || "system" });
   return data;
 }
@@ -246,7 +245,8 @@ async function resolveShortageGrpname(data, existing, reqBody = {}) {
 /**
  * Frontend CRUD → pending unless authorize user sets approved=true.
  * Bulk / packing auto-create → autoApprove: true (approved by default).
- * Dual-writes numeric `status` and appends to `remarks` JSON array.
+ * Writes statuscode + status (+ approved_by / approved_at when approved) and appends to `remarks` JSON array.
+ * Request body `approved: true` = "approve this line" action (no approved column in DB).
  */
 async function applyShortageApproval(data, { mode, req, existing, autoApprove = false }) {
   data.month = normalizeShortageMonth(
@@ -256,14 +256,13 @@ async function applyShortageApproval(data, { mode, req, existing, autoApprove = 
   const by = auditUserName(req) || "system";
 
   if (autoApprove) {
-    data.approved = true;
+    setShortageStatus(data, SHORTAGE_STATUS.APPROVED);
     data.approved_by = by;
     data.approved_at = new Date();
-    syncStatusFromApproved(data, existing);
     if (data.remarks !== undefined) {
       const text = data.remarks == null ? "" : String(data.remarks).trim();
       data.remarks = text
-        ? appendRemark([], { remark: text, status: data.status, by })
+        ? appendRemark([], { remark: text, status: data.statuscode, by })
         : [];
     } else {
       data.remarks = [];
@@ -276,16 +275,15 @@ async function applyShortageApproval(data, { mode, req, existing, autoApprove = 
   if (mode === "create") {
     data.grpname = await resolveShortageGrpname(data, null, req?.body);
     if (incoming === true) {
+      // Checks approve permission and sets approved / approved_by / approved_at
       applyApprovalWorkflow({ req, fields: data, incomingApproved: true, auditAsName: true });
+      applyApprovedToStatus(data, null);
     } else {
-      data.approved = false;
-      data.approved_by = null;
-      data.approved_at = null;
+      setShortageStatus(data, SHORTAGE_STATUS.PENDING);
     }
-    syncStatusFromApproved(data, null);
     const text = data.remarks == null ? "" : String(data.remarks).trim();
     data.remarks = text
-      ? appendRemark([], { remark: text, status: data.status, by })
+      ? appendRemark([], { remark: text, status: data.statuscode, by })
       : [];
     return data;
   }
@@ -296,7 +294,13 @@ async function applyShortageApproval(data, { mode, req, existing, autoApprove = 
     data.itemcode = existing.itemcode;
   }
 
-  data.grpname = await resolveShortageGrpname(data, existing, req?.body);
+  // Packing deviation rows are saved without a group: keep it blank on edit.
+  // Example: approved Deviation (group "") edited → group stays "", status stays approved.
+  if (normText(existing?.grpname) === "") {
+    delete data.grpname;
+  } else {
+    data.grpname = await resolveShortageGrpname(data, existing, req?.body);
+  }
 
   const hasBusinessChanges =
     (data.itemdcode !== undefined && !sameNum(data.itemdcode, existing?.itemdcode)) ||
@@ -312,12 +316,12 @@ async function applyShortageApproval(data, { mode, req, existing, autoApprove = 
     fields: data,
     incomingApproved: incoming,
     hasBusinessChanges,
-    alreadyApproved: existing?.approved === true,
+    alreadyApproved: isShortageApproved(existing?.statuscode),
     auditAsName: true,
   });
 
-  syncStatusFromApproved(data, existing);
-  applyRemarksUpdate(data, existing, { by, status: data.status });
+  applyApprovedToStatus(data, existing);
+  applyRemarksUpdate(data, existing, { by });
   return data;
 }
 
@@ -337,8 +341,15 @@ async function attachJobCard(rows = []) {
   );
   const byDocno = new Map(cards.map((c) => [Number(c.docno), c]));
   return rows.map((r) => {
+    // BOP line → docno of pur_bop_shortage (Purchase). Example: docno 16 → link_no "BOP 16"
+    if (r.docno && String(r.grpname || "").trim().toLowerCase() === "bop") {
+      return { ...r, link_no: `BOP ${r.docno}` };
+    }
+    // Production line → its job card no. Example: link_no "JC-14375"
     const jc = byDocno.get(Number(r.docno));
-    return jc ? { ...r, job_card_no: String(jc.pjobcardno || "").trim() || null } : r;
+    if (!jc) return r;
+    const jobCardNo = String(jc.pjobcardno || "").trim() || null;
+    return { ...r, job_card_no: jobCardNo, link_no: jobCardNo };
   });
 }
 
@@ -361,7 +372,8 @@ export const getShortages = async (req, res) => {
     });
 
     const enrichedRows = await attachJobCard(await enrichShortageRows(result.data || []));
-    res.json({ success: true, ...result, data: enrichedRows });
+    // old_month → violet row on the page (open line from a month before this one)
+    res.json({ success: true, ...result, data: enrichedRows.map((row) => ({ ...row, old_month: isOpenOldLine(row) })) });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
@@ -416,6 +428,9 @@ export const updateShortage = async (req, res) => {
 
     const existing = await findShortage({ id });
     if (!existing) return res.status(404).json({ success: false, message: "Not found" });
+    // Accepted / Complete = Production has it → locked
+    const lockedMsg = shortageLockedMessage(existing, "edit");
+    if (lockedMsg) return res.status(409).json({ success: false, message: lockedMsg });
 
     const parsed = parseUpdatePayload(req.body);
     if (!parsed.ok) {
@@ -451,6 +466,9 @@ export const deleteShortage = async (req, res) => {
 
     const existing = await findShortage({ id });
     if (!existing) return res.status(404).json({ success: false, message: "Not found" });
+    // Accepted / Complete = Production has it → locked
+    const lockedMsg = shortageLockedMessage(existing, "delete");
+    if (lockedMsg) return res.status(409).json({ success: false, message: lockedMsg });
 
     await deleteShortages({ id }, { deleted_by: auditUserName(req) });
 
@@ -731,14 +749,15 @@ export const bulkCreateShortages = async (req, res) => {
         let p = 1;
         for (const row of chunk) {
           values.push(
-            `($${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}::date, '[]'::jsonb, ${SHORTAGE_STATUS.APPROVED}, true, $${p++}, $${p++}, false, $${p++}, NOW())`
+            `($${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}::date, '[]'::jsonb, '${shortageStatusText(SHORTAGE_STATUS.APPROVED)}', ${SHORTAGE_STATUS.APPROVED}, $${p++}, $${p++}, false, $${p++}, NOW())`
           );
           params.push(row.itemdcode, row.itemcode, row.grpname || null, type, row.qty, month, user, approvedAt, user);
         }
+        // Bulk import lines are approved straight away (status 'approved', statuscode 1)
         await client.query(
           `
           INSERT INTO ${T.SHORTAGE}
-            (itemdcode, itemcode, grpname, type, qty, month, remarks, status, approved, approved_by, approved_at, is_deleted, created_by, created_at)
+            (itemdcode, itemcode, grpname, type, qty, month, remarks, status, statuscode, approved_by, approved_at, is_deleted, created_by, created_at)
           VALUES ${values.join(", ")}
           `,
           params
@@ -762,14 +781,15 @@ export const bulkCreateShortages = async (req, res) => {
 };
 
 /**
- * Shortage status column (see shortageStatus.js):
- *   0 Pending · 1 Approved · 2 Rejected · 3 Cancelled · 4 Accepted
- * Legacy `approved` stays dual-written with status. Master Report never counts Cancelled qty.
+ * Shortage statuscode column (see shortageStatus.js):
+ *   0 pending · 1 approved · 2 accepted · 3 reject · 4 cancel · 5 complete
+ * Master Report never counts Cancelled qty.
  *
  * POST /shortage/master-list
  * One row per itemdcode + calendar month (YYYY-MM). Type qty sums only that month.
- * `filters.state` = report | pending | rejected | cancelled | accepted | action_pending.
- * Without `state`, the old `filters.approved` filter applies (omitted → all statuses).
+ * `filters.state` = report | pending | rejected | cancelled | accepted | complete | action_pending.
+ * Without `state`, the old `filters.approved` filter applies (true → approved/accepted/complete,
+ * false → pending, omitted → all statuses).
  */
 const latestRemarkSql = `(CASE
   WHEN jsonb_typeof(s.remarks) = 'array' AND jsonb_array_length(s.remarks) > 0
@@ -777,135 +797,243 @@ const latestRemarkSql = `(CASE
   ELSE NULL
 END)`;
 
+
+/** Reports send no_deviation: true → Deviation lines are left out. */
+const isOn = (value) => value === true || value === "true";
+const isDeviation = (line) => String(line?.type || "").toLowerCase() === "deviation";
+
 /**
- * POST /shortage/master-list — continues below.
+ * POST /shortage/master-list — Reports › Report: one row per item (all months added up).
+ * filters: { state: "report", type?, grpname?, open_only?, no_deviation?, from_date?, to_date? }
+ * Example row: MS074TW → shortage_ids [237, 617, 1104, 1636] · total 422,504 · pack 228,180 · balance 194,324 · last approved 02 Dec
  */
 export const getShortageMasterList = async (req, res) => {
   try {
     const filters = req.body?.filters && typeof req.body.filters === "object" ? req.body.filters : {};
-    const type = filters.type != null && String(filters.type).trim() !== "" && String(filters.type).toLowerCase() !== "all"
-      ? String(filters.type).trim()
-      : null;
-    const approved =
-      filters.approved === true || filters.approved === "true" || filters.approved === 1 || filters.approved === "1"
-        ? true
-        : filters.approved === false || filters.approved === "false" || filters.approved === 0 || filters.approved === "0"
-          ? false
-          : null;
-    const fromDate = String(filters.from_date ?? "").trim();
-    const toDate = String(filters.to_date ?? "").trim();
-    const itemdcodeFilter = filters.itemdcode != null && String(filters.itemdcode).trim() !== ""
-      ? parseInt(String(filters.itemdcode), 10)
-      : null;
-
     const values = [];
-    const where = [`s.is_deleted = false`];
+    const where = ["s.is_deleted = false"];
 
-    if (type) {
+    const state = SHORTAGE_STATE_SQL[String(filters.state ?? "").trim().toLowerCase()];
+    if (state) where.push(state); // e.g. report = Approved / Accepted / Complete
+    if (isOn(filters.open_only)) where.push(`s.statuscode <> ${SHORTAGE_STATUS.COMPLETE}`);
+    if (isOn(filters.no_deviation)) where.push(`LOWER(COALESCE(s.type, '')) <> 'deviation'`);
+
+    const type = String(filters.type ?? "").trim();
+    if (type && type.toLowerCase() !== "all") {
       values.push(type);
       where.push(`s.type = $${values.length}`);
-    }
-    const state = SHORTAGE_STATE_SQL[String(filters.state ?? "").trim().toLowerCase()];
-    if (state) {
-      where.push(state);
-    } else if (approved === true) {
-      where.push(`s.status IN (${SHORTAGE_STATUS.APPROVED}, ${SHORTAGE_STATUS.ACCEPTED})`);
-    } else if (approved === false) {
-      where.push(`s.status = ${SHORTAGE_STATUS.PENDING}`);
-    }
-    if (fromDate) {
-      values.push(fromDate.slice(0, 10));
-      where.push(`s.month::date >= $${values.length}::date`);
-    }
-    if (toDate) {
-      values.push(toDate.slice(0, 10));
-      where.push(`s.month::date <= $${values.length}::date`);
-    }
-    if (Number.isFinite(itemdcodeFilter) && itemdcodeFilter > 0) {
-      values.push(itemdcodeFilter);
-      where.push(`s.itemdcode = $${values.length}`);
     }
     const grpname = String(filters.grpname ?? "").trim();
     if (grpname) {
       values.push(grpname);
       where.push(`LOWER(TRIM(COALESCE(s.grpname, ''))) = LOWER($${values.length})`);
     }
+    const fromDate = String(filters.from_date ?? "").slice(0, 10);
+    if (fromDate) {
+      values.push(fromDate);
+      where.push(`s.month >= $${values.length}::date`);
+    }
+    const toDate = String(filters.to_date ?? "").slice(0, 10);
+    if (toDate) {
+      values.push(toDate);
+      where.push(`s.month <= $${values.length}::date`);
+    }
 
     const rows = await dbQuery(
       `SELECT
          s.itemdcode,
-         to_char(s.month, 'YYYY-MM') AS year_month,
          MAX(NULLIF(TRIM(s.itemcode), '')) AS itemcode,
          MAX(NULLIF(TRIM(s.grpname), '')) AS grpname,
+         MAX(to_char(s.month, 'YYYY-MM')) AS year_month,                         -- latest month
+         array_agg(DISTINCT to_char(s.month, 'YYYY-MM')) AS months,              -- every month (for Pack)
          COUNT(*)::int AS entry_count,
-         COALESCE(SUM(COALESCE(s.qty, 0)), 0)::float AS total_shortage_qty,
-         COALESCE(SUM(CASE WHEN s.type = 'PPC' THEN COALESCE(s.qty, 0) ELSE 0 END), 0)::float AS qty_ppc,
-         COALESCE(SUM(CASE WHEN s.type = 'WIP' THEN COALESCE(s.qty, 0) ELSE 0 END), 0)::float AS qty_wip,
-         COALESCE(SUM(CASE WHEN s.type = 'Deviation' THEN COALESCE(s.qty, 0) ELSE 0 END), 0)::float AS qty_deviation,
-         COALESCE(SUM(CASE WHEN s.type = 'Additional' THEN COALESCE(s.qty, 0) ELSE 0 END), 0)::float AS qty_additional,
-         MAX(s.created_at) AS created_at,
-         (array_agg(NULLIF(TRIM(s.created_by), '') ORDER BY s.created_at DESC NULLS LAST))[1] AS created_by,
-         (array_agg(${latestRemarkSql} ORDER BY s.created_at DESC NULLS LAST))[1] AS remarks,
-         (array_agg(${latestRemarkSql} ORDER BY s.updated_at DESC NULLS LAST))[1] AS reject_remark,
-         (array_agg(NULLIF(TRIM(s.updated_by), '') ORDER BY s.updated_at DESC NULLS LAST))[1] AS rejected_by,
-         MAX(s.updated_at) AS rejected_at
+         array_agg(s.id ORDER BY s.id) AS shortage_ids,
+         SUM(COALESCE(s.qty, 0))::float AS all_qty,                              -- every type (for Weight)
+         SUM(CASE WHEN s.type = 'PPC' THEN COALESCE(s.qty, 0) ELSE 0 END)::float AS qty_ppc,
+         SUM(CASE WHEN s.type = 'WIP' THEN COALESCE(s.qty, 0) ELSE 0 END)::float AS qty_wip,
+         SUM(CASE WHEN s.type = 'Deviation' THEN COALESCE(s.qty, 0) ELSE 0 END)::float AS qty_deviation,
+         SUM(CASE WHEN s.type = 'Additional' THEN COALESCE(s.qty, 0) ELSE 0 END)::float AS qty_additional,
+         MAX(s.approved_at) AS last_approved_at,
+         (CURRENT_DATE - MAX(s.approved_at)::date)::int AS age_days,
+         (array_agg(${latestRemarkSql} ORDER BY s.approved_at DESC NULLS LAST) FILTER (WHERE ${latestRemarkSql} IS NOT NULL))[1] AS last_remark,
+         bool_or(${openOldMonthSql("s")}) AS old_month
        FROM ${T.SHORTAGE} s
        WHERE ${where.join(" AND ")}
-       GROUP BY s.itemdcode, to_char(s.month, 'YYYY-MM')
-       ORDER BY s.itemdcode ASC, year_month ASC`,
+       GROUP BY s.itemdcode
+       ORDER BY s.itemdcode`,
       values
     );
 
-    const list = rows || [];
-    const yearMonths = [...new Set(list.map((r) => r.year_month).filter(Boolean))];
-    const producedMap = await getItemsMonthlyPackingUsedBatch(
-      list.map((r) => r.itemdcode),
-      yearMonths,
-      { byMonth: true }
-    );
+    // Pack is per month → load every month the items have, then add them up per item
+    const months = [...new Set(rows.flatMap((r) => r.months || []))];
+    const packMap = await getItemsMonthlyPackingUsedBatch(rows.map((r) => r.itemdcode), months, { byMonth: true });
 
-    const data = (await enrichShortageRows(
-      list.map((r) => {
-        const ym = String(r.year_month || "").trim();
-        const code = String(r.itemdcode).trim();
-        const total = (Number(r.qty_ppc) || 0) + (Number(r.qty_additional) || 0); // PPC + Additional only
-        const produced = Number(producedMap.get(`${code}|${ym}`) || 0);
-        return {
-          id: `master-${r.itemdcode}-${ym}`,
-          itemdcode: r.itemdcode,
-          itemcode: r.itemcode || String(r.itemdcode),
-          grpname: r.grpname || null,
-          year_month: ym,
-          entry_count: Number(r.entry_count) || 0,
-          total_shortage_qty: total,
-          full_shortage_qty: Number(r.total_shortage_qty) || 0, // all types incl. Deviation — used for Weight
-          type_qty: SHORTAGE_TYPES.map((typeName, i) => ({
-            type: typeName,
-            qty: Number(r[MASTER_TYPE_QTY_KEYS[i]]) || 0,
-          })).filter((x) => x.qty > 0),
-          produced_qty: produced,
-          remaining_balance: total - produced, // Balance = Total Shortage (PPC + Additional) − Pack
-          created_at: r.created_at || null,
-          created_by: r.created_by || null,
-          created_by_name: r.created_by || null,
-          remarks: r.remarks || null,
-          reject_remark: r.reject_remark || null,
-          rejected_by: r.rejected_by || null,
-          rejected_at: r.rejected_at || null,
-        };
-      })
-    ));
+    const data = rows.map((r) => {
+      const total = (Number(r.qty_ppc) || 0) + (Number(r.qty_additional) || 0); // Total Shortage = PPC + Additional
+      let pack = 0;
+      for (const month of r.months || []) pack += Number(packMap.get(`${r.itemdcode}|${month}`) || 0);
+      return {
+        id: `master-${r.itemdcode}`,
+        itemdcode: r.itemdcode,
+        itemcode: r.itemcode || String(r.itemdcode),
+        grpname: r.grpname || null,
+        year_month: r.year_month,
+        entry_count: r.entry_count,
+        shortage_ids: r.shortage_ids || [],
+        type_qty: SHORTAGE_TYPES.map((type, i) => ({ type, qty: Number(r[MASTER_TYPE_QTY_KEYS[i]]) || 0 })).filter((x) => x.qty > 0),
+        total_shortage_qty: total,
+        full_shortage_qty: Number(r.all_qty) || 0,
+        produced_qty: pack,
+        remaining_balance: total - pack, // Balance = Total Shortage − Pack
+        last_approved_at: r.last_approved_at || null,
+        age_days: r.age_days == null ? null : Number(r.age_days), // null = never approved
+        last_remark: r.last_remark || null,
+        old_month: Boolean(r.old_month),
+      };
+    });
 
-    return res.json({ success: true, data, total: data.length });
+    return res.json({ success: true, data: await enrichShortageRows(data), total: data.length });
   } catch (err) {
     console.error("getShortageMasterList Error:", err);
     return res.status(500).json({ success: false, message: err.message || "Failed to load master shortage report." });
   }
 };
 
+/** All shortage lines for these filters (the model returns at most 1000 per page). */
+async function loadAllLines(filters) {
+  const lines = [];
+  for (let page = 1; page < 100; page++) {
+    const { data = [], total = 0 } = await findShortages({ filters, page, limit: 1000, sort: { by: "id", order: "ASC" }, fields: CFG.listFields });
+    lines.push(...data);
+    if (!data.length || lines.length >= Number(total)) break;
+  }
+  return lines;
+}
+
+/** Whole days from a date to today. Example (today 17 Dec): 1 Dec → 16 */
+function daysSince(time) {
+  const start = new Date(time);
+  start.setHours(0, 0, 0, 0);
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  return Math.round((today - start) / 86400000);
+}
+
 /**
- * POST /shortage/reject  { id, remarks? } — IMS cancels a Pending / Approved / Rejected entry (status ≤ 2).
- * Accepted or already Cancelled → 409. Remarks are appended; approved_by / approved_at are kept if already set.
+ * POST /shortage/prime-list — Reports › Primary Report: approved / accepted shortage grouped by prime item
+ * (same idea as Maintain Job Card → New Shortage). Same filters as the list (type, group, open_only, no_deviation).
+ * Example row:
+ *   { prime_item_code: "HN005", items: [{ item_code: "HN005", qty: 279000 }, { item_code: "HN005TW", qty: 153333 }],
+ *     total_qty: 432333, total_weight_kg: 432.33, entry_count: 3, shortage_ids: [1569, 1584, 1605],
+ *     old_month: false, last_approved_at: "2026-12-02T…", last_remark: "…", age_days: 15 (days since the last approval) }
+ */
+export const getShortagePrimeList = async (req, res) => {
+  try {
+    const raw = req.body?.filters && typeof req.body.filters === "object" ? req.body.filters : {};
+    const filters = { ...sanitizeFilters(raw, CFG.filterFields), approved: true };
+
+    let lines = await enrichShortageRows(await loadAllLines(filters));
+    if (isOn(raw.no_deviation)) lines = lines.filter((line) => !isDeviation(line));
+
+    const groups = new Map();
+    for (const line of lines) {
+      const key = String(line.primitemdcode || line.itemdcode); // no prime in the item master → the item is its own prime
+      let group = groups.get(key);
+      if (!group) {
+        group = {
+          id: `prime-${key}`,
+          prime_key: key,
+          prime_item_code: line.primitem_code || line.item_code || line.itemcode,
+          prime_item_desc: line.primitemdesc || line.item_desc || null,
+          total_qty: 0,
+          total_weight_kg: 0,
+          entry_count: 0,
+          shortage_ids: [],
+          items: {}, // { "HN005": 279000, "HN005TW": 153333 }
+          old_month: false,
+          last_approved: 0, // latest approved_at (timestamp)
+          last_remark: null,
+          remark_at: 0, // approved_at of last_remark
+        };
+        groups.set(key, group);
+      }
+
+      const qty = Number(line.qty) || 0;
+      const code = line.item_code || line.itemcode;
+      group.total_qty += qty;
+      group.total_weight_kg += (Number(line.item_weight) || 0) * qty;
+      group.entry_count += 1;
+      group.shortage_ids.push(line.id);
+      group.items[code] = (group.items[code] || 0) + qty;
+      if (isOpenOldLine(line)) group.old_month = true;
+
+      // Last Approved = latest approved_at · Last Remark = latest remark (with text) by approval time
+      const approvedAt = line.approved_at ? new Date(line.approved_at).getTime() : 0;
+      if (approvedAt > group.last_approved) group.last_approved = approvedAt;
+      const remark = latestRemarkText(line.remarks);
+      if (remark && approvedAt >= group.remark_at) {
+        group.remark_at = approvedAt;
+        group.last_remark = remark;
+      }
+    }
+
+    const data = [...groups.values()].map(({ items, last_approved, remark_at, ...group }) => ({
+      ...group,
+      total_weight_kg: Math.round(group.total_weight_kg * 100) / 100,
+      items: Object.entries(items).map(([item_code, qty]) => ({ item_code, qty })),
+      last_approved_at: last_approved ? new Date(last_approved) : null,
+      age_days: last_approved ? daysSince(last_approved) : null, // Days since the last approval (null = never approved)
+    }));
+    return res.json({ success: true, data, total: data.length });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message || "Failed to load the primary report." });
+  }
+};
+
+/**
+ * POST /shortage/complete — IMS closes Approved (1) or Accepted (2) lines → Complete (5).
+ * Body: { ids: [1572, 1573], remarks?: "Closed by IMS" }. Other statuses are skipped.
+ * Writes updated_by / updated_at and one remark history entry per line.
+ * Example: ids [1572 (approved), 1600 (pending)] → { completed: 1, skipped: 1 }
+ */
+export const completeShortages = async (req, res) => {
+  try {
+    const ids = (Array.isArray(req.body?.ids) ? req.body.ids : []).map(parsePositiveIntId).filter(Boolean);
+    if (!ids.length) return res.status(400).json({ success: false, message: "Select at least one entry." });
+
+    const user = auditUserName(req) || "system";
+    const remark = String(req.body?.remarks ?? "").trim() || "Completed in IMS";
+    const entry = buildRemarkEntry({ remark, status: SHORTAGE_STATUS.COMPLETE, by: user });
+
+    const rows = await dbQuery(
+      `UPDATE ${T.SHORTAGE}
+       SET statuscode = $2, status = $3, updated_by = $4, updated_at = NOW(),
+           remarks = COALESCE(remarks, '[]'::jsonb) || $5::jsonb
+       WHERE id = ANY($1::int[])
+         AND is_deleted = false
+         AND statuscode IN (${SHORTAGE_STATUS.APPROVED}, ${SHORTAGE_STATUS.ACCEPTED})
+       RETURNING id`,
+      [ids, SHORTAGE_STATUS.COMPLETE, shortageStatusText(SHORTAGE_STATUS.COMPLETE), user, JSON.stringify([entry])]
+    );
+    if (!rows.length) {
+      return res.status(409).json({ success: false, message: "Only Approved or Accepted entries can be completed. Please refresh the list." });
+    }
+
+    for (const row of rows) {
+      await logActivity(req, { action: "update", entity: ENTITY, entity_id: row.id, details: { completed: true, status: SHORTAGE_STATUS.COMPLETE, by: user, remarks: remark } });
+    }
+    const skipped = ids.length - rows.length;
+    let message = `${rows.length} entr${rows.length === 1 ? "y" : "ies"} completed.`;
+    if (skipped) message += ` ${skipped} skipped (not Approved / Accepted).`;
+    return res.json({ success: true, message, data: { completed: rows.length, skipped } });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message || "Complete failed." });
+  }
+};
+
+/**
+ * POST /shortage/reject  { id, remarks? } — IMS cancels a Pending / Approved / Rejected entry.
+ * Accepted, Complete or already Cancelled → 409. Remarks are appended; approved_by / approved_at stay as they are.
  */
 export const rejectShortage = async (req, res) => {
   try {
@@ -919,13 +1047,15 @@ export const rejectShortage = async (req, res) => {
     const remark = String(req.body?.remarks ?? "").trim() || latestRemarkText(existing.remarks);
     const nextRemarks = appendRemark(existing.remarks, { remark, status: SHORTAGE_STATUS.CANCELLED, by: user });
 
+    // Only Pending (0), Approved (1) or Rejected (3) can be cancelled
     const [row] = await dbQuery(
       `UPDATE ${T.SHORTAGE} s
-       SET approved = true, approved_by = COALESCE(s.approved_by, $2), approved_at = COALESCE(s.approved_at, NOW()),
-           status = $3, remarks = $4::jsonb
-       WHERE s.id = $1 AND s.is_deleted = false AND s.status <= ${SHORTAGE_STATUS.REJECTED}
-       RETURNING s.id, s.itemdcode, s.itemcode, s.qty, s.status, s.remarks`,
-      [id, user, SHORTAGE_STATUS.CANCELLED, JSON.stringify(nextRemarks)]
+       SET statuscode = $2, status = $3, remarks = $4::jsonb
+       WHERE s.id = $1
+         AND s.is_deleted = false
+         AND s.statuscode IN (${SHORTAGE_STATUS.PENDING}, ${SHORTAGE_STATUS.APPROVED}, ${SHORTAGE_STATUS.REJECTED})
+       RETURNING s.id, s.itemdcode, s.itemcode, s.qty, s.status, s.statuscode, s.remarks`,
+      [id, SHORTAGE_STATUS.CANCELLED, shortageStatusText(SHORTAGE_STATUS.CANCELLED), JSON.stringify(nextRemarks)]
     );
     if (!row) {
       return res.status(409).json({ success: false, message: "Only Pending, Approved or Rejected entries can be cancelled. Please refresh the list." });

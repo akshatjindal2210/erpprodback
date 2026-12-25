@@ -6,7 +6,7 @@ import path from "path";
 import fs from "fs";
 import config from "../../../../../config/app/config.js";
 import { findCoilByUid } from "../models/coil.model.js";
-import { findQcChecks, findQcCheck, findQcCheckItems } from "../../qc-check/models/qcCheck.model.js";
+import { findQcChecks, findQcCheck, findQcItemsWithDocuments } from "../../qc-check/models/qcCheck.model.js";
 import { findMrnByUid } from "../../mrn/models/mrn.model.js";
 import { findAdjustmentById } from "../../stock-adjustment/models/stockAdjustment.model.js";
 import { findInProcessRequest, IPR_REQUEST_TYPE, normalizeRequestType } from "../../in-process-request/models/inProcessRequest.model.js";
@@ -163,10 +163,9 @@ async function loadQcChecks(coil) {
   // Always load linked QC if missing from the list (edge: orphaned link).
   const linked = coil.qc_uid != null ? Number(coil.qc_uid) : null;
   if (linked && Number.isFinite(linked) && !map.has(linked)) {
-    const [row, items] = await Promise.all([findQcCheck(linked), findQcCheckItems(linked)]);
+    const [row, { items, extras }] = await Promise.all([findQcCheck(linked), findQcItemsWithDocuments(linked)]);
     if (row) {
-      const enriched = await withQcDocuments(linked, items);
-      map.set(linked, normalizeQcCheck(row, enriched));
+      map.set(linked, normalizeQcCheck(row, [...items, ...extras]));
     }
   }
 

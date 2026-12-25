@@ -5,6 +5,7 @@ import { COIL_QC_JOIN, COIL_QC_PASSED_COND } from "../../../lib/utils/coilQcStat
 import { coilIndexFromUidSql } from "../../coil/models/coil.model.js";
 import { buildNaiveTimestampUpdateParts } from "../../../lib/utils/sqlTimestampUpdate.js";
 import { mrnPortalRejectionPendingExcludeSql } from "../../rm-rejection/models/rmRejection.model.js";
+import { IPR_LINES_SQL } from "../../in-process-request/models/iprLegacySql.js";
 
 const TABLE = T.OUT_ENTRY;
 const SCANNED = T.OUT_ENTRY_SCANNED_COIL;
@@ -61,33 +62,6 @@ const OUT_SCANNED_MRN_REFS_SQL = `(
  * Reserve stays until `approved = true`; scan_complete alone does NOT release (IMS FN style).
  */
 export const OPEN_STORE_OUT_RESERVE_SQL = "COALESCE(o.approved, false) = false";
-
-/** Active coil not already out and not on an open store-out entry (draft or scan-complete pending). */
-function coilAvailableForOutSql(alias = "c") {
-  return `${alias}.out_uid IS NULL
-    AND NOT EXISTS (
-      SELECT 1 FROM ${SCANNED} s
-      JOIN ${TABLE} o ON o.out_uid = s.out_uid AND o.is_deleted = false
-      WHERE LOWER(TRIM(s.coil_no_uid)) = LOWER(TRIM(${alias}.coil_no_uid))
-        AND ${OPEN_STORE_OUT_RESERVE_SQL}
-    )`;
-}
-
-/** Coil already on an approved issue-request job card — show under Job Card pending only. */
-function coilNotOnApprovedIssueRequestSql(alias = "c") {
-  return `NOT EXISTS (
-    SELECT 1
-    FROM ${ISSUE_REQUEST} ir
-    INNER JOIN ${ISSUE_REQUEST_JC} jc
-      ON jc.issue_uid = ir.issue_uid AND jc.is_deleted = false
-    CROSS JOIN LATERAL jsonb_array_elements(
-      CASE WHEN jsonb_typeof(jc.coils) = 'array' THEN jc.coils ELSE '[]'::jsonb END
-    ) AS jc_coil(coil)
-    WHERE ir.is_deleted = false
-      AND ir.approved = true
-      AND LOWER(TRIM(jc_coil.coil->>'coil_no_uid')) = LOWER(TRIM(${alias}.coil_no_uid))
-  )`;
-}
 
 export const findOutEntries = async (options = {}) => {
   const { filters = {}, search, page = 1, limit = 100, permission = {} } = options;
@@ -187,10 +161,10 @@ export const findOutEntries = async (options = {}) => {
      LEFT JOIN ${MRN} vendor_mrn ON vendor_mrn.uid = NULLIF(TRIM(split_part(COALESCE(o.mrn_uids, rej.mrn_uids, ''), '|', 1)), '')
      -- RM Rejection from an in-process request: job card / machine of the shop-floor coil line.
      LEFT JOIN LATERAL (
-       SELECT NULLIF(TRIM(e->>'pjobcardno'), '') AS pjobcardno, NULLIF(TRIM(e->>'macname'), '') AS macname
-       FROM ${T.IN_PROCESS_REQUEST} ipr
-       CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(ipr.coils) = 'array' THEN ipr.coils ELSE '[]'::jsonb END) e
-       WHERE ipr.ipr_uid = rej.ipr_uid AND NULLIF(TRIM(e->>'pjobcardno'), '') IS NOT NULL
+       SELECT NULLIF(TRIM(x.jc), '') AS pjobcardno, NULLIF(TRIM(x.machine), '') AS macname
+       FROM ${IPR_LINES_SQL} x
+       WHERE x.docno = rej.ipr_uid AND x.isdel = false AND NULLIF(TRIM(x.jc), '') IS NOT NULL
+       ORDER BY x.coilno
        LIMIT 1
      ) rej_src ON true
      ${where}
@@ -1044,7 +1018,8 @@ export const findPendingStoreOutByJobCard = async (options = {}) => {
       ${where}
       GROUP BY r.issue_uid, TRIM(jc.pjobcardno)
     ),
-    jc_reserved AS (
+    -- MATERIALIZED: if inlined, the coil lookup in reserved_mrns re-scans the coil table once per job card.
+    jc_reserved AS MATERIALIZED (
       SELECT
         r.issue_uid,
         TRIM(jc.pjobcardno) AS pjobcardno,

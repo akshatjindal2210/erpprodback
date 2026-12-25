@@ -5,13 +5,15 @@ import { loadReassignHistoryByCoilUids, resolveEffectiveShopFloorLockAssignment 
 import { findProductionJcMetaByPjobcardnos, productionJcMetaKey } from "../../production/utils/erpItems.js";
 import { findActiveJobCardsByIssueUid, jobCardRowToApi, softDeleteJobCardsByIssueUid, coilCountFromCoilsJson } from "./issueRequestJobCard.model.js";
 import { buildNaiveTimestampUpdateParts } from "../../../lib/utils/sqlTimestampUpdate.js";
+import { IPR_LEGACY_SQL } from "../../in-process-request/models/iprLegacySql.js";
+import { findOutDraftReservedCoilUids } from "../../out-entry/models/outEntry.model.js";
 
 const TABLE = T.ISSUE_REQUEST;
 const JC_TABLE = T.ISSUE_REQUEST_JOB_CARD;
 const COIL = T.COIL_TABLE;
 const OUT_ENTRY = T.OUT_ENTRY;
 const OUT_SCANNED = T.OUT_ENTRY_SCANNED_COIL;
-const IPR_TABLE = T.IN_PROCESS_REQUEST;
+const IPR_TABLE = IPR_LEGACY_SQL;
 
 function normalizeMachineKey(macname) {
   return String(macname ?? "").trim().toUpperCase();
@@ -524,6 +526,22 @@ export const findIssueRequest = async (issue_uid) => {
   return mapMasterRow(row) ?? null;
 };
 
+/** Coil UIDs already held by other open issue requests or store-out drafts. */
+async function blockedCoilUidsForExpand(issue_uid) {
+  const [reservedRows, outDraft] = await Promise.all([
+    findReservedCoilsFromRequests({ excludeIssueUid: issue_uid }),
+    findOutDraftReservedCoilUids(),
+  ]);
+  const blocked = new Set(
+    [...(outDraft || [])].map((u) => String(u || "").trim().toLowerCase()).filter(Boolean)
+  );
+  for (const r of reservedRows || []) {
+    const uid = String(r?.coil_no_uid || "").trim().toLowerCase();
+    if (uid) blocked.add(uid);
+  }
+  return blocked;
+}
+
 /** Expand MRN-quota JSON (or legacy UID rows) to coil rows for API/edit UI. */
 async function expandJcCoilsForApi(rawCoils = [], { pjobcardno = null, issue_uid = null } = {}) {
   const list = normalizeJsonArray(rawCoils);
@@ -548,20 +566,23 @@ async function expandJcCoilsForApi(rawCoils = [], { pjobcardno = null, issue_uid
   if (!quotas.length) return enrichCoilsFromMaster(legacy);
 
   const mrnIds = [...new Set(quotas.map((q) => q.mrn_uid))];
-  const live = await dbQuery(
-    `SELECT c.coil_no_uid, c.mrn_uid, c.qty, c.location_id, c.created_at, c.coil_uid,
-            m.mrn_no, m.heat_no, m.item_code, m.acc_name
-     FROM ${COIL} c
-     LEFT JOIN ${T.MRN} m ON m.uid = c.mrn_uid
-     WHERE COALESCE(c.status, 'active') = 'active'
-       AND c.mrn_uid = ANY($1::text[])
-     ORDER BY
-       CASE WHEN c.location_id IS NULL THEN 1 ELSE 0 END ASC,
-       c.created_at ASC NULLS LAST,
-       c.coil_uid ASC NULLS LAST,
-       c.coil_no_uid ASC`,
-    [mrnIds]
-  );
+  const [live, blocked] = await Promise.all([
+    dbQuery(
+      `SELECT c.coil_no_uid, c.mrn_uid, c.qty, c.location_id, c.created_at, c.coil_uid,
+              m.mrn_no, m.heat_no, m.item_code, m.acc_name
+       FROM ${COIL} c
+       LEFT JOIN ${T.MRN} m ON m.uid = c.mrn_uid
+       WHERE COALESCE(c.status, 'active') = 'active'
+         AND c.mrn_uid = ANY($1::text[])
+       ORDER BY
+         CASE WHEN c.location_id IS NULL THEN 1 ELSE 0 END ASC,
+         c.created_at ASC NULLS LAST,
+         c.coil_uid ASC NULLS LAST,
+         c.coil_no_uid ASC`,
+      [mrnIds]
+    ),
+    blockedCoilUidsForExpand(issue_uid),
+  ]);
   const byMrn = new Map();
   for (const row of live || []) {
     const m = String(row.mrn_uid || "").trim();
@@ -575,7 +596,7 @@ async function expandJcCoilsForApi(rawCoils = [], { pjobcardno = null, issue_uid
     for (const row of byMrn.get(q.mrn_uid) || []) {
       if (need <= 0) break;
       const key = String(row.coil_no_uid || "").toLowerCase();
-      if (!key || used.has(key)) continue;
+      if (!key || used.has(key) || blocked.has(key)) continue;
       used.add(key);
       expanded.push({
         coil_no_uid: row.coil_no_uid,
@@ -1086,7 +1107,8 @@ export const findReservedCoilsFromRequests = async ({
            AND o.issue_uid = r.issue_uid
            AND UPPER(TRIM(COALESCE(o.pjobcardno, ''))) = UPPER(TRIM(jc.pjobcardno))
            AND COALESCE(o.approved, false) = true
-       )`,
+       )
+     ORDER BY r.issue_uid ASC, jc.id ASC`,
     values
   );
 

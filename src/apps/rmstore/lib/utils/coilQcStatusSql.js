@@ -25,6 +25,7 @@ export const COIL_QC_JOIN = coilQcJoinForAlias("c", "q");
  * SA stock-in coils bypass the QC Check module.
  * Approved SA → passed (issuable). Pending SA → blank (not "QC Pending").
  * Production-return leftover → passed (already issued once; excluded from QC Check).
+ * Passed QC with a failed extra spec → failed (not issuable).
  */
 export function coilQcStatusExpr(cAlias = "c", qAlias = "q") {
   const isSaStockIn = `${cAlias}.sa_id IS NOT NULL AND COALESCE(${cAlias}.sa_entry_type, 'stock_in') = 'stock_in'`;
@@ -39,6 +40,10 @@ export function coilQcStatusExpr(cAlias = "c", qAlias = "q") {
   WHEN LOWER(COALESCE(${cAlias}.sa_entry_type, '')) = 'production_return' THEN 'passed'
   WHEN ${isSaStockIn} AND ${saApproved} THEN 'passed'
   WHEN ${isSaStockIn} THEN ''
+  WHEN LOWER(TRIM(COALESCE(${qAlias}.status, ''))) = 'passed' AND EXISTS (
+    SELECT 1 FROM jsonb_array_elements(COALESCE(${qAlias}.items, '[]'::jsonb)) AS x
+    WHERE x->>'extra' = 'true' AND x->>'result' = 'fail'
+  ) THEN 'failed'
   ELSE LOWER(TRIM(COALESCE(${qAlias}.status, '')))
 END`;
 }

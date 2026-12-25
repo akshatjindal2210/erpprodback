@@ -11,6 +11,8 @@
  * There is one document builder: coilFinderReportDocument.js — do not add alternate report HTML.
  */
 
+import { extraSpecFailReason, isExtraSpec } from "../../qc-check/models/qcCheck.model.js";
+
 export const REPORT_SECTIONS = [
   { id: "ipr_photos", title: "In-process rejection photos" },
   { id: "coil_details", title: "Coil Details" },
@@ -117,6 +119,8 @@ export function formatHumanDateTime(v) {
 }
 
 export function qcExpected(spec) {
+  const pv = spec?.print_val;
+  if (isExtraSpec(spec)) return String(pv ?? "").trim() || "-";
   const t = String(spec?.spec_type || "").toLowerCase();
   if (t === "min") return `>= ${Number(spec?.min_value) || 0}`;
   if (t === "max") return `<= ${Number(spec?.max_value) || 0}`;
@@ -130,7 +134,6 @@ export function qcExpected(spec) {
         .join(" | ") || "-"
     );
   }
-  const pv = spec?.print_val;
   return pv != null && String(pv).trim() ? String(pv).trim() : "-";
 }
 
@@ -171,6 +174,33 @@ export function qcOverall(check) {
   if (rs.length && rs.every((r) => r === "pass")) return "pass";
   if (rs.some((r) => r === "fail")) return "fail";
   return null;
+}
+
+/**
+ * Report only: QC is PASSED but some specs failed (accepted by QC as deviation).
+ * Print those specs as PASS and add "(Deviation)" to remarks.
+ */
+export function applyQcDeviation(check) {
+  const qcPassed = qcOverall(check) === "pass";
+  const items = check?.items || [];
+  const isDeviation = (spec) => !isExtraSpec(spec) && qcLineResult(spec) === "fail";
+
+  if (!qcPassed || !items.some(isDeviation)) return check;
+
+  const newItems = items.map((spec) => (isDeviation(spec) ? { ...spec, result: "pass" } : spec));
+
+  const oldRemarks = String(check.remarks || "").trim();
+  const newRemarks = oldRemarks ? `${oldRemarks} (Deviation)` : "(Deviation)";
+
+  return { ...check, items: newItems, remarks: newRemarks };
+}
+
+/** Report only: a failed extra spec prints the QC as FAILED with the reason. */
+export function applyExtraSpecFail(check) {
+  const failReason = extraSpecFailReason(check);
+  if (!failReason) return check;
+  const failureReason = [check.failure_reason, failReason].filter(Boolean).join("; ");
+  return { ...check, status: "failed", failure_reason: failureReason };
 }
 
 /** QC check status → uppercase print label (e.g. awaiting_approval → AWAITING APPROVAL). */

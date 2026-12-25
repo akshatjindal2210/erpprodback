@@ -1,4 +1,4 @@
-import { findQcChecks, findQcCheck, findQcCheckItems, findPendingQcCheckByCoil, findPendingCoilsForQc, findLiveQcCheckByCoil, insertQcCheck, replaceQcCheckItems, updateQcCheck, stampQcInspectionStartIfEmpty, softDeleteQcCheck } from "../models/qcCheck.model.js";
+import { findQcChecks, findQcCheck, findQcCheckItems, findPendingQcCheckByCoil, findPendingCoilsForQc, findLiveQcCheckByCoil, insertQcCheck, replaceQcCheckItems, replaceQcExtraSpecs, findQcItemsWithDocuments, updateQcCheck, stampQcInspectionStartIfEmpty, softDeleteQcCheck } from "../models/qcCheck.model.js";
 import { findCoilByUid, linkCoilsToQcCheck, clearCoilQcLink, clearCoilsForQcReject, markCoilsQcFailPending, markCoilsQcPassed, findCoilUidsByQcCheck, findCoilsByQcCheckUid } from "../../coil/models/coil.model.js";
 import { findMrnByUid } from "../../mrn/models/mrn.model.js";
 import { isCoilEligibleForQc, qcCoilIneligibilityMessage } from "../../../lib/utils/coilQcEligibility.js";
@@ -12,13 +12,14 @@ import { logCoilTransactionSafe } from "../../../lib/utils/transactions/logCoilT
 import { COIL_TX_TYPES } from "../../../lib/constants/coilTransactionTypes.js";
 import { createRmstoreActivityLogger } from "../../../lib/utils/activity/logRmstoreActivity.js";
 import { evaluateSpecLine, formatExpected } from "../../../lib/utils/qc/evaluateSpec.js";
+import { hasQcExtraSpecPermission } from "../../../lib/utils/rmstoreSpecialPermissions.js";
 import { assertWithinEditDays } from "../../../../../platform/utils/auth/permissionDays.js";
 
 const MODULE = "rm_qc_check";
 const log = createRmstoreActivityLogger(MODULE);
 import { toRmPublicUploadPath } from "../../../lib/middleware/upload.js";
 import { stampRmstoreUploadedFiles } from "../../../lib/utils/stampRmstoreUploadedFiles.js";
-import { enrichQcItemsWithDocuments, persistQcSpecDocument, updateDocumentRemark } from "../../../../../lib/documents/index.js";
+import { moduleDocuments, persistQcSpecDocument, updateDocumentRemark } from "../../../../../lib/documents/index.js";
 
 function itemDocumentRemark(input, prior) {
   if (input?.document_remark !== undefined && input?.document_remark !== null) {
@@ -126,8 +127,8 @@ async function buildCheckDetail(qc_check_uid) {
   const data = await findQcCheck(qc_check_uid);
   if (!data) return null;
   data.overall_result = normalizeOverallResult(data.overall_result, data.status);
-  const [items, coilRows] = await Promise.all([
-    findQcCheckItems(qc_check_uid),
+  const [{ items, extras }, coilRows] = await Promise.all([
+    findQcItemsWithDocuments(qc_check_uid),
     findCoilsByQcCheckUid(qc_check_uid),
   ]);
   const coils = (coilRows || []).map((c) => ({
@@ -138,8 +139,7 @@ async function buildCheckDetail(qc_check_uid) {
     qty: c.qty,
     mrn_uid: c.mrn_uid,
   }));
-  const enrichedItems = await enrichQcItemsWithDocuments(MODULE, qc_check_uid, items);
-  return { ...data, items: enrichedItems, coils };
+  return { ...data, items, extra_items: extras, coils };
 }
 
 async function persistQcItemsWithDocuments(checkId, evaluated, req) {
@@ -398,11 +398,7 @@ export const prepareQcCheck = async (req, res) => {
     // Draft / Register edit — merge previously saved answers into checklist
     let savedItems = [];
     if (check.qc_check_uid && (status === "draft" || (forEdit && editableSubmitted))) {
-      savedItems = await enrichQcItemsWithDocuments(
-        MODULE,
-        check.qc_check_uid,
-        await findQcCheckItems(check.qc_check_uid)
-      );
+      savedItems = (await findQcItemsWithDocuments(check.qc_check_uid)).items;
       const byId = new Map(savedItems.map((it) => [Number(it.spec_id), it]));
       for (const line of checklist) {
         const saved = byId.get(Number(line.spec_id));
@@ -618,11 +614,7 @@ export const submitQcCheck = async (req, res) => {
     // Keep prior draft docs when re-saving without re-upload
     let priorItems = [];
     if (check.qc_check_uid) {
-      priorItems = await enrichQcItemsWithDocuments(
-        MODULE,
-        check.qc_check_uid,
-        await findQcCheckItems(check.qc_check_uid)
-      );
+      priorItems = (await findQcItemsWithDocuments(check.qc_check_uid)).items;
     }
     const priorBySpec = new Map(priorItems.map((it) => [Number(it.spec_id), it]));
 
@@ -946,7 +938,7 @@ export const approveQcCheck = async (req, res) => {
       });
     }
 
-    const priorItems = await enrichQcItemsWithDocuments(MODULE, id, await findQcCheckItems(id));
+    const priorItems = (await findQcItemsWithDocuments(id)).items;
     const priorBySpec = new Map(priorItems.map((it) => [Number(it.spec_id), it]));
 
     // If no items posted, keep prior answers for approve-as-is
@@ -1235,6 +1227,94 @@ export const deleteQcCheck = async (req, res) => {
     return res.json({
       success: true,
       message: `QC check deleted successfully for ${coilList.length} coils. They have returned to Pending.`,
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+/**
+ * Save extra specs on an approved QC — special permission `qc_extra_spec`, no re-approval.
+ * Stored in `items` with `extra: true`. A failed extra spec blocks issue / store out of the coil.
+ * multipart body: { qc_check_uid, extra_items: JSON [{ spec_name, inspection_method, spec_type, print_val, actual_value, result, document_note }] }
+ * files: doc_extra_<index> (optional)
+ */
+export const saveQcExtraSpecs = async (req, res) => {
+  try {
+    await stampRmstoreUploadedFiles(req);
+
+    if (!hasQcExtraSpecPermission(req.user)) {
+      return res.status(403).json({ success: false, message: "You do not have permission to add extra QC specs." });
+    }
+
+    const id = parsePositiveIntId(req.body?.qc_check_uid);
+    const check = id ? await findQcCheck(id) : null;
+    if (!check) return res.status(404).json({ success: false, message: "QC check not found." });
+    if (check.approved !== true) {
+      return res.status(400).json({ success: false, message: "Extra specs can only be added on an approved QC check." });
+    }
+
+    let input = req.body?.extra_items;
+    if (typeof input === "string") {
+      try {
+        input = JSON.parse(input);
+      } catch {
+        return res.status(400).json({ success: false, message: "The extra spec values could not be read." });
+      }
+    }
+    if (!Array.isArray(input)) input = [];
+
+    const { items: baseItems, extras: priorExtras } = await findQcItemsWithDocuments(id);
+    const text = (v) => String(v ?? "").trim();
+
+    const extra_items = [];
+    for (const [i, it] of input.entries()) {
+      const spec = {
+        sno: baseItems.length + i + 1,
+        spec_name: text(it?.spec_name).toUpperCase(),
+        inspection_method: text(it?.inspection_method).toUpperCase() || null,
+        spec_type: text(it?.spec_type).toUpperCase() || null,
+        print_val: text(it?.print_val) || null,
+        actual_value: text(it?.actual_value),
+        result: text(it?.result).toLowerCase(),
+        // Keep only a document already saved on this QC's extra specs.
+        document_id: priorExtras.some((p) => p.document_id && p.document_id === it?.document_id) ? it.document_id : null,
+      };
+      if (!spec.spec_name || !spec.actual_value || !["pass", "fail"].includes(spec.result)) {
+        return res.status(400).json({ success: false, message: `Extra spec #${spec.sno}: fill spec name, actual value and Pass / Fail.` });
+      }
+      extra_items.push(spec);
+    }
+
+    // Same document flow as Spec Master lines: file → documents table, `items` keeps only document_id.
+    const files = Array.isArray(req.files) ? req.files : [];
+    for (const [i, spec] of extra_items.entries()) {
+      const file = files.find((f) => f.fieldname === `doc_extra_${i}`);
+      if (!file) continue;
+      spec.document_id = await persistQcSpecDocument(MODULE, {
+        modRef: id,
+        docPath: toRmPublicUploadPath(file, "qc"),
+        remark: null,
+        userOrId: req,
+        priorDocumentId: spec.document_id,
+      });
+    }
+    const keptDocs = new Set(extra_items.map((s) => s.document_id).filter(Boolean));
+    for (const prior of priorExtras) {
+      if (prior.document_id && !keptDocs.has(prior.document_id)) await moduleDocuments(MODULE).removeFile(prior.document_id);
+    }
+
+    await replaceQcExtraSpecs(id, extra_items, auditUserName(req));
+
+    const failed = extra_items.filter((s) => s.result === "fail").map((s) => s.spec_name);
+    log(req, "extra_specs", String(id), { qc_check_uid: id, coil_no_uid: check.coil_no_uid, failed_specs: failed }, check);
+
+    return res.json({
+      success: true,
+      data: await buildCheckDetail(id),
+      message: failed.length
+        ? `Extra specs saved. Failed: ${failed.join(", ")} — this coil cannot be issued now.`
+        : "Extra specs saved.",
     });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });

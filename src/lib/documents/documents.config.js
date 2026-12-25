@@ -34,7 +34,7 @@ export const DOC_FILE_LINKS = {
   rm_mrn_portal: { table: R.MRN, key: "uid", slots: TC_RMTC, exts: EXT.pdfImage },
   rm_stock_adjustment: { table: R.STOCK_ADJUSTMENT, key: "adjustment_id", slots: TC_RMTC, exts: EXT.pdfImage },
   rm_qc_check: { table: R.QC_CHECK, key: "qc_check_uid", multi: "doc_files", folder: "uploads/rmstore/qc", exts: EXT.pdfImage },
-  rm_in_process_request: { table: R.IN_PROCESS_REQUEST, key: "ipr_uid", multi: "doc_files", folder: "uploads/rmstore/ipr", exts: EXT.pdfImage },
+  rm_in_process_request: { table: R.IN_PROCESS_REQUEST, key: "docno", multi: "docfile", folder: "uploads/rmstore/ipr", exts: EXT.pdfImage },
   invoice_receiving: { table: I.GATE_ENTRY, key: "uid", multi: "doc_files", folder: "uploads/ims/invoice-receiving", exts: EXT.pdfImageWord },
   eng_machine_master: { table: E.MACHINE_MASTER, key: "maccode", multi: "doc_files", folder: "uploads/eng/machine", exts: EXT.office },
   tasks: { table: TaskT.CHAT, key: "chat_id", multi: "doc_files", folder: "uploads/task_tasks/chat", exts: EXT.pdfImageWord },

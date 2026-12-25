@@ -1,5 +1,5 @@
 import express from "express";
-import { getJobCardActivity, getJobCardRegister, getJobCardPending, getPendingShortageForJobCard, createJobCard, getPrimeProcess, estimateJobCardProduction, getMachineLiveLoad, getJobCardById, updateJobCardById,
+import { getJobCardActivity, getJobCardRegister, getShortageLog, getJobCardPending, getPendingShortageForJobCard, createJobCard, getPrimeProcess, estimateJobCardProduction, getMachineLiveLoad, getJobCardById, updateJobCardById,
   approveJobCardById, deleteJobCardById, getSuggestedErpJobcardno } from "../controllers/jobCard.controller.js";
 import { authenticate, authorize } from "../../../../core/lib/middleware/auth.js";
 import { accessControl } from "../../../../core/lib/middleware/accessControl.js";
@@ -10,6 +10,7 @@ const MOD = "production_job_card";
 
 router.post("/register", authenticate, accessControl(MOD, "view"), getJobCardRegister);
 router.post("/register-helper", authenticate, helperAccess("jobCard"), getJobCardRegister);
+router.post("/shortage-log", authenticate, accessControl(MOD, "view"), getShortageLog);
 router.post("/pending", authenticate, accessControl(MOD, "view"), getJobCardPending);
 router.post("/pending-shortage", authenticate, accessControl(MOD, "view"), getPendingShortageForJobCard);
 router.post("/prime-process", authenticate, accessControl(MOD, "view"), getPrimeProcess);

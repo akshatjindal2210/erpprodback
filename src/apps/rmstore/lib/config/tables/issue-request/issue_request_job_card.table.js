@@ -96,6 +96,11 @@ export async function createRmStoreIssueRequestJobCardTable() {
     CREATE INDEX IF NOT EXISTS rmstore_issue_request_jc_pjobcardno_idx
       ON ${T.ISSUE_REQUEST_JOB_CARD}(UPPER(TRIM(pjobcardno))) WHERE is_deleted = false;
 
+    -- Must match the "JC-" stripped key used by coil / shop-floor lookups exactly, or the planner ignores it.
+    CREATE INDEX IF NOT EXISTS rmstore_issue_request_jc_key_idx
+      ON ${T.ISSUE_REQUEST_JOB_CARD}(UPPER(REGEXP_REPLACE(TRIM(pjobcardno), '^JC[[:space:]\\-]*', '', 'i')))
+      WHERE is_deleted = false;
+
     CREATE UNIQUE INDEX IF NOT EXISTS rmstore_issue_request_jc_issue_pjc_uidx
       ON ${T.ISSUE_REQUEST_JOB_CARD}(issue_uid, UPPER(TRIM(pjobcardno)))
       WHERE is_deleted = false;

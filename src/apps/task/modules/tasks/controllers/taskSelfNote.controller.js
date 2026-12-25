@@ -1,6 +1,7 @@
 import Task from "../models/task.model.js";
 import { parseFileRemarks, syncRegisteredFiles } from "../../../../../lib/documents/index.js";
 import { stampRmstoreUploadedFiles } from "../../../../rmstore/lib/utils/stampRmstoreUploadedFiles.js";
+import config from "../../../../../config/app/config.js";
 
 const SELF_NOTE_DOCS = "task_self_note";
 

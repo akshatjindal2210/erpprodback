@@ -1,9 +1,27 @@
 import { sanitizeSearch } from "../../../core/lib/utils/helper/helper.js";
 import { RMSTORE_TABLES as T } from "../../../../config/db/dbTables.js";
+import { IPR_LINES_SQL } from "../../modules/in-process-request/models/iprLegacySql.js";
 
 /** True when coil list should ignore date range and match across full DB. */
 export function hasCoilJourneyFilter(filters = {}) {
   return Boolean(sanitizeSearch(filters.journey));
+}
+
+/** Coil `c` has an approved IPR row whose JC / reassign JC — or a shop-floor reassign machine — matches `param` (ILIKE). */
+export function coilReassignMatchSql(param) {
+  return `(
+    EXISTS (
+      SELECT 1 FROM ${IPR_LINES_SQL} rx
+      WHERE rx.coilno = c.coil_no_uid
+        AND rx.isdel = false
+        AND COALESCE(rx.isapp, false) = true
+        AND (COALESCE(rx.jc, '') ILIKE ${param} OR COALESCE(rx.rjc, '') ILIKE ${param})
+    )
+    OR EXISTS (
+      SELECT 1 FROM ${T.IN_PROCESS_SHOP_FLOOR} sx
+      WHERE sx.coilno = c.coil_no_uid AND COALESCE(sx.rmachine, '') ILIKE ${param}
+    )
+  )`;
 }
 
 /**
@@ -17,7 +35,6 @@ export function appendCoilJourneyCondition(conditions, values, journey, startInd
   const prefixIdx = startIndex + 1;
   const containsIdx = startIndex + 2;
   values.push(j, `${j}%`, `%${j}%`);
-  const IPR = T.IN_PROCESS_REQUEST;
   conditions.push(`(
     c.coil_no_uid = $${exactIdx}
     OR c.coil_no_uid ILIKE $${prefixIdx}
@@ -29,23 +46,7 @@ export function appendCoilJourneyCondition(conditions, values, journey, startInd
     OR TRIM(COALESCE(m.item_code, '')) ILIKE $${exactIdx}
     OR COALESCE(jc.pjobcardno, '') ILIKE $${containsIdx}
     OR COALESCE(jc.macname, '') ILIKE $${containsIdx}
-    OR COALESCE(ipr_r.reassign_target_pjobcardno, '') ILIKE $${containsIdx}
-    OR COALESCE(ipr_r.reassign_source_pjobcardno, '') ILIKE $${containsIdx}
-    OR COALESCE(ipr_r.reassign_history::text, '') ILIKE $${containsIdx}
-    OR EXISTS (
-      SELECT 1
-      FROM ${IPR} ipr_j
-      CROSS JOIN LATERAL jsonb_array_elements(
-        CASE WHEN jsonb_typeof(ipr_j.coils) = 'array' THEN ipr_j.coils ELSE '[]'::jsonb END
-      ) AS ln
-      WHERE ipr_j.is_deleted = false
-        AND COALESCE(ipr_j.approved, false) = true
-        AND LOWER(TRIM(ln->>'coil_no_uid')) = LOWER(TRIM(c.coil_no_uid))
-        AND (
-          COALESCE(ln->>'pjobcardno', '') ILIKE $${containsIdx}
-          OR COALESCE(ipr_j.reassign_jc->>'pjobcardno', '') ILIKE $${containsIdx}
-        )
-    )
+    OR ${coilReassignMatchSql(`$${containsIdx}`)}
   )`);
   return startIndex + 3;
 }

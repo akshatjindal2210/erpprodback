@@ -103,6 +103,7 @@ export const MODULES = {
   purchase: [
     { name: "purchase_master", label: "Product Master" },
     { name: "purchase_shortage", label: "Shortage" },
+    { name: "purchase_bop_shortage", label: "BOP Shortage" },
     { name: "purchase_activity_logs", label: "Activity Logs" },
   ],
   // Order = Production sidebar (Masters → Tooling → JC → Planning → Entry → Bin → Logs)
@@ -196,6 +197,7 @@ export const SEED_MODULES = [
   { name: "hrms_activity_logs",           label: "Activity Logs",                   sort_order: 57,       app_type: "hrms" },
   { name: "purchase_master",              label: "Product Master",                  sort_order: 52,       app_type: "purchase" },
   { name: "purchase_shortage",            label: "Shortage",                        sort_order: 53,       app_type: "purchase" },
+  { name: "purchase_bop_shortage",        label: "BOP Shortage",                    sort_order: 54,       app_type: "purchase" },
   { name: "production_master",            label: "Product Master",                  sort_order: "54",     app_type: "production" },
   { name: "production_location_master",   label: "Production Location Master",      sort_order: "55",     app_type: "production" },
   { name: "purchase_activity_logs",       label: "Activity Logs",                   sort_order: 56,       app_type: "purchase" },

@@ -41,7 +41,7 @@ function fail(status, message, field = null) {
 
 // ── Access ──────────────────────────────────────────────────────────────────
 // `hrms_job_opening` permission (super admin = all):
-// view: jobs + applications, own interview feedback · add: new / clone job, apply on behalf
+// view: jobs + applications, own interview feedback · add: new job (fill from a match), apply on behalf
 // edit: job before approval, stages, interviews, close · authorize: approve (publishes) / reject
 // delete: job before approval
 
@@ -83,10 +83,9 @@ function jobRights(access, job) {
     edit: (beforeApproval && access.hr) || access.superAdmin,
     approve: job.status === "pending" && !job.approved && access.admin,
     close: open && access.hr,
-    // Closed → published again: super admin only.
-    reopen: job.status === "closed" && job.approved === true && access.superAdmin,
+    // Close and Reopen: edit permission, any number of times.
+    reopen: job.status === "closed" && job.approved === true && access.hr,
     delete: beforeApproval && access.canDelete,
-    clone: access.canAdd,
     addCandidate: open && access.canAdd,
     manage: access.hr,
   };
@@ -172,16 +171,18 @@ function readAnswers(form, raw, files) {
   return form.map((field) => {
     if (field.type === "file") {
       const file = files[field.key];
-      if (field.required && !file) throw fail(400, `${field.label} is required.`);
-      if (file) checkFileBytes(file, field.label, true);
+      const at = `file_${field.key}`;
+      if (field.required && !file) throw fail(400, `${field.label} is required.`, at);
+      if (file) checkFileBytes(file, field.label, true, at);
       return { key: field.key, label: field.label, type: "file", value: "", file };
     }
     const value = String(input[field.key] ?? "").trim();
-    if (field.required && !value) throw fail(400, `${field.label} is required.`);
-    if (value.length > 1000) throw fail(400, `${field.label} is too long.`);
-    if (value && field.type === "number" && !Number.isFinite(Number(value))) throw fail(400, `${field.label} must be a number.`);
-    if (value && field.type === "date" && !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw fail(400, `${field.label} must be a date.`);
-    if (value && field.type === "select" && !field.options.includes(value)) throw fail(400, `${field.label}: invalid option.`);
+    const at = `q_${field.key}`;
+    if (field.required && !value) throw fail(400, `${field.label} is required.`, at);
+    if (value.length > 1000) throw fail(400, `${field.label} is too long.`, at);
+    if (value && field.type === "number" && !Number.isFinite(Number(value))) throw fail(400, `${field.label} must be a number.`, at);
+    if (value && field.type === "date" && !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw fail(400, `${field.label} must be a date.`, at);
+    if (value && field.type === "select" && !field.options.includes(value)) throw fail(400, `${field.label}: invalid option.`, at);
     return { key: field.key, label: field.label, type: field.type, value };
   });
 }
@@ -353,18 +354,18 @@ function ageOn(dob, today) {
 }
 
 /** DOCX must really be Word; PDF must not carry scripts / embedded files. */
-function checkFileContent(file, label) {
+function checkFileContent(file, label, field) {
   const ext = path.extname(file.originalname || "").toLowerCase();
   if (ext !== ".pdf" && ext !== ".docx") return;
   const text = fs.readFileSync(file.path).toString("latin1");
-  if (ext === ".docx" && !text.includes("word/")) throw fail(400, `${label} is not a valid DOCX file.`);
+  if (ext === ".docx" && !text.includes("word/")) throw fail(400, `${label} is not a valid DOCX file.`, field);
   if (ext === ".pdf" && /\/(JavaScript|JS|Launch|EmbeddedFile|OpenAction\s*<<[^>]*\/JS)\b/.test(text)) {
-    throw fail(400, `${label}: PDF files with scripts or embedded files are not accepted.`);
+    throw fail(400, `${label}: PDF files with scripts or embedded files are not accepted.`, field);
   }
 }
 
-/** First bytes must match the extension (PDF / DOC / DOCX, plus JPG / PNG for answers). */
-function checkFileBytes(file, label, allowImages) {
+/** First bytes must match the extension (PDF / DOC / DOCX, plus JPG / PNG for answers). `field` = form field shown the error. */
+function checkFileBytes(file, label, allowImages, field = null) {
   const ext = path.extname(file.originalname || "").toLowerCase();
   const magic = DOC_MAGIC[ext] || (allowImages ? IMAGE_MAGIC[ext] : null);
   const head = Buffer.alloc(8);
@@ -372,9 +373,9 @@ function checkFileBytes(file, label, allowImages) {
   fs.readSync(fd, head, 0, 8, 0);
   fs.closeSync(fd);
   if (!magic || !head.subarray(0, magic.length).equals(magic)) {
-    throw fail(400, allowImages ? `${label} must be a PDF, DOC, DOCX, JPG or PNG file.` : `${label} must be a PDF, DOC or DOCX file.`);
+    throw fail(400, allowImages ? `${label} must be a PDF, DOC, DOCX, JPG or PNG file.` : `${label} must be a PDF, DOC or DOCX file.`, field);
   }
-  checkFileContent(file, label);
+  checkFileContent(file, label, field);
 }
 
 const uploader = (username) => ({ userName: username });
@@ -615,7 +616,7 @@ export async function createJob(access, body, files = []) {
     if (!access.canAdd) throw fail(403, "You cannot raise a job requirement.");
     const job = await readJob(body);
     files.forEach((f) => checkFileBytes(f, "Attachment", true));
-    // Clone (from the drawer): `clonefrom` = source job, `keepfiles` = its attachment ids to copy (new file ids; source keeps its own).
+    // Fill from a match (New Job drawer): `clonefrom` = source job, `keepfiles` = its attachment ids to copy (new file ids; source keeps its own).
     const source = body.clonefrom ? await loadJob(access, body.clonefrom) : null;
     const keepList = parseJson(body.keepfiles, []);
     const keep = new Set(Array.isArray(keepList) ? keepList.map(String) : []);
@@ -690,6 +691,7 @@ export async function approveJob(access, docno, body) {
   await log(job.docno, null, remark ? `${message}: ${remark}` : message, access.username);
 }
 
+/** Close: off the careers page, no new applications. Reopen brings it back. */
 export async function closeJob(access, docno, body) {
   const job = await loadJob(access, docno);
   if (!jobRights(access, job).close) {
@@ -702,11 +704,11 @@ export async function closeJob(access, docno, body) {
   await log(job.docno, null, remark ? `Closed: ${remark}` : "Closed", access.username);
 }
 
-/** Super admin only: closed job back to published. Needs an open position. */
+/** Reopen: closed job back to published (same careers link). Needs an open position. */
 export async function reopenJob(access, docno, body) {
   const job = await loadJob(access, docno);
   if (!jobRights(access, job).reopen) {
-    throw fail(403, access.superAdmin ? "Only a closed job can be reopened." : "Only super admin can reopen a job.");
+    throw fail(403, access.hr ? "Only a closed job can be reopened." : "You do not have edit permission.");
   }
   if (job.filled >= job.positions) {
     throw fail(400, `All ${job.positions} positions are filled — edit the job to add positions first.`);
@@ -715,20 +717,7 @@ export async function reopenJob(access, docno, body) {
   if (!(await Model.setJobStatus(job.docno, ["closed"], "published", access.username))) {
     throw fail(409, "Job status changed. Please refresh.");
   }
-  await log(job.docno, null, `Reopened by super admin (${job.filled}/${job.positions} filled)${remark ? `: ${remark}` : ""}`, access.username);
-}
-
-/** Copy into a new job sent for approval; the source job is only read. */
-export async function cloneJob(access, docno) {
-  const source = await loadJob(access, docno);
-  if (!access.canAdd) throw fail(403, "You cannot raise a job requirement.");
-  const targetdt = source.targetdt < todayIst() ? todayIst() : source.targetdt;
-  const newDocno = await Model.insertJob({ ...source, targetdt }, "pending", access.username);
-  // Attachments get new file ids; the source job keeps its own.
-  const sourceFiles = await JOB_DOCS.listActive(source.docno, { metadata: true });
-  await JOB_DOCS.saveFiles(newDocno, sourceFiles.map((d) => ({ docPath: d.doc_path, remark: d.remark })), uploader(access.username));
-  await log(newDocno, null, `Cloned from job #${source.docno} and sent for approval`, access.username);
-  return newDocno;
+  await log(job.docno, null, `Reopened (${job.filled}/${job.positions} filled)${remark ? `: ${remark}` : ""}`, access.username);
 }
 
 export async function deleteJob(access, docno) {
@@ -806,12 +795,7 @@ async function saveApplication(job, body, files, source, username) {
     const answers = readAnswers(job.form || [], body.answers, answerFiles);
     if (resumeFile) {
       if (resumeFile.size > LIMITS.resumeMaxMb * 1024 * 1024) throw fail(400, `Resume must be ${LIMITS.resumeMaxMb} MB or less.`, "resume");
-      try {
-        checkFileBytes(resumeFile, "Resume", false);
-      } catch (err) {
-        err.field = "resume";
-        throw err;
-      }
+      checkFileBytes(resumeFile, "Resume", false, "resume");
     }
 
     const dup = await Model.findDuplicateApplication(job.docno, candidate.mobile, candidate.email);
@@ -964,6 +948,10 @@ export async function listPublicJobs() {
       location: job.location,
       jobtype: job.jobtype,
       qualification: job.qualification,
+      skills: job.skills,
+      expmin: job.expmin,
+      expmax: job.expmax,
+      openings: job.openings,
       ...publicDisplay(job),
     });
   }
@@ -1011,7 +999,7 @@ export async function applyPublic(slug, body, files = []) {
     const job = await Model.getPublishedJobBySlug(String(slug || "").slice(0, 120));
     if (!isOpenPublic(job)) throw fail(404, "This job is not open for applications.");
     if (files.length > RECRUITMENT.MAX_FILE_QUESTIONS + 1) throw fail(400, "Too many files.");
-    if (fieldsOf(job).resume === "required" && !files.some((f) => f.fieldname === "resume")) throw fail(400, "Resume is required.");
+    if (fieldsOf(job).resume === "required" && !files.some((f) => f.fieldname === "resume")) throw fail(400, "Resume is required.", "resume");
     // No logged-in user: audit columns stay empty (source = public shows "Careers page").
     // Returns the application number (docno) the candidate quotes to HR.
     return saveApplication(job, body, files, "public", null);

@@ -6,11 +6,11 @@ import { IMS_TABLES as T } from "../../../../../config/db/dbTables.js";
 import { auditUserName } from "../../../../core/lib/utils/auth/approval.js";
 import { logActivity } from "../../../../core/lib/utils/activity/logActivity.js";
 import { canonicalCode } from "../../../../ims/lib/utils/erp-api/lookup/imsLookup.js";
-import { PRIME_STATUSES, attachRmRequiredAvailable, attachRmWireFromProduction, groupByPrimeItem, loadPrimeItemChildren, loadProductionShortages, primeKeyOf, primeStatusOf, primeStatusSql, shortageOnNumberedJobCardSql, slimPrimeGroup } from "../utils/primeItemShortage.js";
+import { PRIME_STATUSES, attachRmRequiredAvailable, attachRmWireFromProduction, groupByPrimeItem, loadPrimeItemChildren, loadProductionShortages, primeKeyOf, primeStatusOf, primeStatusSql, shortageMonthRangeSql, shortageOnNumberedJobCardSql, slimPrimeGroup } from "../utils/primeItemShortage.js";
 import { applyShortageDecisionToJobCards, findJobCard } from "../../jc/models/jobCard.model.js";
 import { buildMergePreview, findMergeTarget, findOpenJobCard, mergeShortageIntoJobCard } from "../../jc/services/shortageMerge.service.js";
 import { hasJcCreateDuplicatePermission, hasJcForceNewPermission } from "../../../lib/utils/productionSpecialPermissions.js";
-import { SHORTAGE_STATUS, appendRemark } from "../../../../ims/modules/shortage/shortageStatus.js";
+import { SHORTAGE_STATUS, appendRemark, shortageStatusText } from "../../../../ims/modules/shortage/shortageStatus.js";
 
 const ENTITY = "production_shortage";
 const JC_ENTITY = "production_job_card";
@@ -53,6 +53,9 @@ export const getPrimeItems = async (req, res) => {
       statuses.length && statuses.length < PRIME_STATUSES.length
         ? [`(${statuses.map((s) => `(${primeStatusSql(s)})`).join(" OR ")})`]
         : [];
+    // Optional range (from_date / to_date); Maintain JC sends none → every month
+    const body = req.body || {};
+    where.push(...shortageMonthRangeSql(body));
     const rows = await loadProductionShortages(where);
     const data = [];
     for (const status of statuses) {
@@ -63,7 +66,7 @@ export const getPrimeItems = async (req, res) => {
     const wireList = req.body?.wire_list !== false;
     await attachRmWireFromProduction(data, { wireList });
     await attachRmRequiredAvailable(data);
-    res.json({ success: true, data, total: data.length });
+    res.json({ success: true, data, total: data.length, range: { from_date: body.from_date || null, to_date: body.to_date || null } });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message || "Failed to load prime items." });
   }
@@ -79,7 +82,7 @@ export const getPrimeMergeTarget = async (req, res) => {
   try {
     const primeKey = canonicalCode(req.body?.prime_key);
     if (!primeKey) return res.status(400).json({ success: false, message: "prime_key is required." });
-    const pending = (await loadProductionShortages([primeStatusSql("pending")])).filter((r) => String(primeKeyOf(r)) === String(primeKey));
+    const pending = (await loadProductionShortages([primeStatusSql("pending"), ...shortageMonthRangeSql(req.body)])).filter((r) => String(primeKeyOf(r)) === String(primeKey));
     const merge = await buildMergePreview(primeKey, pending);
     const open = merge ? null : await findOpenJobCard(primeKey);
     const open_jc = open
@@ -148,7 +151,8 @@ async function applyPrimeDecision(req, res, { from, to, action, verb, remarkRequ
 
     const wanted = new Set(primeKeys.map((k) => String(canonicalCode(k) || k)));
     const matchPrime = (r) => wanted.has(String(primeKeyOf(r) || ""));
-    const rows = await loadProductionShortages([primeStatusSql(from)]);
+    // from_date / to_date sent → only that month's (range's) entries are accepted / rejected / reset.
+    const rows = await loadProductionShortages([primeStatusSql(from), ...shortageMonthRangeSql(req.body)]);
     let ids = rows.filter(matchPrime).map((r) => r.id);
     const user = auditUserName(req) || "system";
     const allowDuplicate = hasJcCreateDuplicatePermission(req.user);
@@ -208,15 +212,13 @@ async function applyPrimeDecision(req, res, { from, to, action, verb, remarkRequ
         });
         return { changed: merged.ids || [], createdDocnos: [] };
       }
-      // Reject → 2 · Accept → 4 · Reset → 1 (back to Production queue). Remarks append-only.
-      const nextStatus = to === false
-        ? SHORTAGE_STATUS.REJECTED
-        : to === true
-          ? SHORTAGE_STATUS.ACCEPTED
-          : SHORTAGE_STATUS.APPROVED;
-      const flagSet = to === false
-        ? ", approved = false, approved_by = NULL, approved_at = NULL"
-        : ", approved = true";
+      // Reject → 3 · Accept → 2 · Reset → 1 (back to Production queue). Remarks append-only.
+      let nextStatus = SHORTAGE_STATUS.APPROVED;
+      if (to === true) nextStatus = SHORTAGE_STATUS.ACCEPTED;
+      if (to === false) nextStatus = SHORTAGE_STATUS.REJECTED;
+      // Reject sends the line back to IMS → clear who approved it
+      let approvalReset = "";
+      if (to === false) approvalReset = ", approved_by = NULL, approved_at = NULL";
       const current = await client.query(
         `SELECT id, remarks FROM ${T.SHORTAGE}
          WHERE id = ANY($1::int[]) AND is_deleted = false AND ${primeStatusSql(from, "")}`,
@@ -227,11 +229,11 @@ async function applyPrimeDecision(req, res, { from, to, action, verb, remarkRequ
         const nextRemarks = appendRemark(row.remarks, { remark: remark || "", status: nextStatus, by: user });
         const out = await client.query(
           `UPDATE ${T.SHORTAGE}
-           SET status = $1, remarks = $2::jsonb,
-               updated_by = $3, updated_at = NOW()${flagSet}
+           SET statuscode = $1, status = $5, remarks = $2::jsonb,
+               updated_by = $3, updated_at = NOW()${approvalReset}
            WHERE id = $4 AND is_deleted = false AND ${primeStatusSql(from, "")}
            RETURNING id`,
-          [nextStatus, JSON.stringify(nextRemarks), user, row.id]
+          [nextStatus, JSON.stringify(nextRemarks), user, row.id, shortageStatusText(nextStatus)]
         );
         if (out.rows?.[0]?.id) changed.push(out.rows[0].id);
       }

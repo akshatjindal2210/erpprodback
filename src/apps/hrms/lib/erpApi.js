@@ -1,6 +1,7 @@
 import fetch from "node-fetch";
 import config from "../../../config/app/config.js";
 import { formatHrmsTime } from "./hrmsFormat.js";
+import { hikvisionModifyUser } from "./hikvisionDevice.js";
 
 const ERP = config.hrmsErpApi;
 const IMS_URL = ERP.url;
@@ -79,9 +80,13 @@ export async function hikvisionAddUser(userInfo) {
   return postHikconnectApi("add", userInfo);
 }
 
-// Hikvision: block/deactivate one user on machine.
+// Hikvision: change an existing machine user (proxy has no blacklist/modify action).
 export async function hikvisionBlockUser(userInfo) {
-  return postHikconnectApi("blacklist", { UserInfo: userInfo });
+  return hikvisionModifyUser(userInfo);
+}
+
+export async function hikvisionUpdateUser(userInfo) {
+  return hikvisionModifyUser(userInfo);
 }
 
 // Hikvision: list/search users from machine.

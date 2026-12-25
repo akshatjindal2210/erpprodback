@@ -5,8 +5,7 @@
  */
 
 import fs from "fs";
-import path from "path";
-import { numberedSectionTitle, hasValue, buildQcSummaryRows, QC_SPEC_COLUMNS, resolveRowCells, qcLineResult, formatHumanDateTime } from "./coilFinderReportSchema.js";
+import { applyQcDeviation, applyExtraSpecFail, numberedSectionTitle, hasValue, buildQcSummaryRows, QC_SPEC_COLUMNS, resolveRowCells, qcLineResult, formatHumanDateTime } from "./coilFinderReportSchema.js";
 import { rasterizePdfPages } from "./rasterizePdfPages.js";
 import { getPrintLogoBlock, buildPrintLogoCss } from "../../../../core/lib/utils/print/printLogo.js";
 
@@ -143,6 +142,8 @@ function renderStatusBadge(statusValue) {
 function renderQcBlocks(qcChecks = []) {
   if (!qcChecks.length) return `<p class="cfr-muted">No QC check linked to this coil.</p>`;
   return qcChecks
+    .map(applyQcDeviation)
+    .map(applyExtraSpecFail)
     .map((check) => {
       const summary = buildQcSummaryRows(check)
         .map((row) => {
@@ -227,7 +228,6 @@ function docDisplayName(doc) {
   const kind = String(doc?.kind || "").trim().toLowerCase();
   const label = String(doc?.label || "").trim();
   const file = String(doc?.fileName || "").trim();
-  const sub = String(doc?.sub || "").trim();
 
   if (kind === "tc") return "Test Certificate";
   if (kind === "rmtc") return "Raw Material Test Certificate";

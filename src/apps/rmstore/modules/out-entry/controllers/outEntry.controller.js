@@ -1,4 +1,4 @@
-import { findOutEntries, findOutEntry, insertOutEntry, updateOutEntry, softDeleteOutEntry, replaceOutEntryScannedCoils, findOutEntryScannedCoilUids, findOutEntryScannedCoilsDetailed, findOutEntryLinkedCoils, findOpenOutDraftForCoil, clearOutEntryScannedCoils, buildOutEntryCoilSummary, outEntryHeaderFromSummary, findStoredMrnSummaries, findStoredMrnDetail, findPendingStoreOutByJobCard, findPendingJobCardStoreOutDrafts, findPendingRejectionStoreOut, findJobCardStoreOutPlan, isCoilPendingJobCardStoreOut, countActiveOutEntriesForIssue, findStoreOutReasons } from "../models/outEntry.model.js";
+import { findOutEntries, findOutEntry, insertOutEntry, updateOutEntry, softDeleteOutEntry, replaceOutEntryScannedCoils, findOutEntryScannedCoilUids, findOutEntryLinkedCoils, findOpenOutDraftForCoil, clearOutEntryScannedCoils, buildOutEntryCoilSummary, outEntryHeaderFromSummary, findStoredMrnSummaries, findStoredMrnDetail, findPendingStoreOutByJobCard, findPendingJobCardStoreOutDrafts, findPendingRejectionStoreOut, findJobCardStoreOutPlan, isCoilPendingJobCardStoreOut, countActiveOutEntriesForIssue, findStoreOutReasons } from "../models/outEntry.model.js";
 import { findCoilByUid, updateCoilsAfterStoreOut, updateCoilsAfterJobCardStoreOut, updateCoilsAfterRejectionStoreOut, clearCoilsForStoreOut, clearCoilsForRejectionStoreOut, findCoils } from "../../coil/models/coil.model.js";
 import { findIssueRequest, lockIssueRequestForStoreOut, unlockIssueRequestForStoreOut } from "../../issue-request/models/issueRequest.model.js";
 import { updateQcRejection, findQcRejection } from "../../rm-rejection/models/rmRejection.model.js";
@@ -14,6 +14,7 @@ import { OUT_ENTRY_TYPE, normalizeOutEntryType, isRmRejectionOutEntry, isJobCard
 import { assertMrnScanFifoOrder } from "../../../lib/utils/mrnFifoOrder.js";
 import { assertWithinEditDays } from "../../../../../platform/utils/auth/permissionDays.js";
 import { isCoilEligibleForIssueRequest } from "../../../lib/utils/coilQcEligibility.js";
+import { findQcCheck, extraSpecFailReason } from "../../qc-check/models/qcCheck.model.js";
 
 const MODULE = "rm_out_entry";
 const log = createRmstoreActivityLogger(MODULE);
@@ -68,9 +69,13 @@ async function resolveStoreOutCoils(coilInputs, { excludeOutUid = null } = {}) {
     if (!isCoilEligibleForIssueRequest(coil)) {
       const saAdd =
         coil.sa_id != null && String(coil.sa_entry_type || "").toLowerCase() === "stock_in";
+      const qc = String(coil.qc_check_status || "").trim().toLowerCase();
+      const extraFail = qc === "failed" && coil.qc_uid ? extraSpecFailReason(await findQcCheck(coil.qc_uid)) : null;
       const hint = saAdd
         ? "Authorize the Stock Adjustment first."
-        : "Approve MRN stickers and complete QC Check first.";
+        : extraFail
+          ? `${extraFail}.`
+          : "Approve MRN stickers and complete QC Check first.";
       const err = new Error(`Coil ${uid} is not available for store out. ${hint}`);
       err.statusCode = 400;
       throw err;

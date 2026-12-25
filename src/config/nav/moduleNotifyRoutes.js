@@ -106,6 +106,7 @@ const HRMS_MODULE_ROUTES = {
 const PURCHASE_MODULE_ROUTES = {
   purchase_master: `${PURCHASE}/master`,
   purchase_shortage: `${PURCHASE}/shortage`,
+  purchase_bop_shortage: `${PURCHASE}/bop-shortage`,
   purchase_activity_logs: `${PURCHASE}/logs`,
 };
 
@@ -142,6 +143,7 @@ const MODULE_ROUTE_ALIASES = {
   coils: "rm_coils",
   rm_rejection: "rm_rejection",
   purchase_shortage: "purchase_shortage",
+  purchase_bop_shortage: "purchase_bop_shortage",
   production_job_card: "production_job_card",
   production_sequence: "production_sequence",
   production_table: "production_table",

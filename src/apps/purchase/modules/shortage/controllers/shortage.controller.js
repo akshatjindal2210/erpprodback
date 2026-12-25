@@ -1,6 +1,6 @@
 import { findShortages, findShortage, insertShortage, updateShortages, deleteShortages } from "../models/shortage.model.js";
 import { normalizeShortageMonth, SHORTAGE_BULK_IMPORT_TYPES, SHORTAGE_LIST_TYPES, SHORTAGE_TYPES } from "../shortage.config.js";
-import { SHORTAGE_STATUS, syncStatusFromApproved } from "../../../../ims/modules/shortage/shortageStatus.js";
+import { SHORTAGE_STATUS, isOpenOldLine, openOldMonthSql, openOnlySql, applyApprovedToStatus, isShortageApproved, latestRemarkText, shortageLockedMessage, shortageStatusText } from "../../../../ims/modules/shortage/shortageStatus.js";
 import { logActivity } from "../../../../core/lib/utils/activity/logActivity.js";
 import { getCrudModuleConfig } from "../../../../core/lib/config/crud/crudModules.js";
 import { extractListParams, sanitizeFilters } from "../../../../core/lib/utils/query/queryHelper.js";
@@ -16,6 +16,8 @@ import { PURCHASE_GROUP_NAME } from "../../../lib/config/groupFilter.js";
 const CFG = getCrudModuleConfig("shortage");
 const BULK_INSERT_CHUNK = 400;
 const MASTER_TYPE_QTY_KEYS = ["qty_ppc", "qty_additional"];
+/** "Authorized" = IMS Approved (1) + Production Accepted (2) + Complete (5). Used in SQL as statuscode IN (...). */
+const APPROVED_STATUSES = `${SHORTAGE_STATUS.APPROVED}, ${SHORTAGE_STATUS.ACCEPTED}, ${SHORTAGE_STATUS.COMPLETE}`;
 
 const ENTITY = "purchase_shortage";
 
@@ -45,7 +47,7 @@ function sameMonth(a, b) {
   return normalizeShortageMonth(a, null).slice(0, 7) === normalizeShortageMonth(b, null).slice(0, 7);
 }
 
-async function enrichShortageRows(rows = []) {
+export async function enrichShortageRows(rows = []) {
   if (!Array.isArray(rows) || rows.length === 0) return rows;
   const { itemMap } = await getImsMapsSafe();
   const enriched = await enrichRowsWithIMS(rows, {
@@ -57,7 +59,12 @@ async function enrichShortageRows(rows = []) {
   // Saved shortage grpname wins over IMS item master; attach item weight for Weight (KG) column.
   return enriched.map((row, i) => {
     const saved = rows[i]?.grpname;
-    const next = { ...row, item_weight: itemMap.get(canonicalCode(row.itemdcode))?.weight ?? null };
+    // remarks → latest remark text (UI shows text, not the JSON history)
+    const next = {
+      ...row,
+      item_weight: itemMap.get(canonicalCode(row.itemdcode))?.weight ?? null,
+      remarks: latestRemarkText(row.remarks) || null,
+    };
     if (saved != null && String(saved).trim() !== "") next.grpname = String(saved).trim();
     return next;
   });
@@ -88,19 +95,6 @@ function applyForcedGrpnameFilters(req, filters = {}) {
   let next = applyListTypeScope(filters);
   if (forced) next = { ...next, grpname: forced };
   return next;
-}
-
-function pushMasterTypeFilter(where, values, filters = {}) {
-  const type = filters.type != null && String(filters.type).trim() !== "" && String(filters.type).toLowerCase() !== "all"
-    ? String(filters.type).trim()
-    : null;
-  if (type && SHORTAGE_LIST_TYPES.includes(type)) {
-    values.push(type);
-    where.push(`s.type = $${values.length}`);
-    return;
-  }
-  values.push(SHORTAGE_LIST_TYPES);
-  where.push(`s.type = ANY($${values.length}::text[])`);
 }
 
 function recordMatchesForcedGrpname(req, record) {
@@ -277,7 +271,7 @@ async function applyShortageApproval(data, { mode, req, existing, autoApprove = 
     data.approved = true;
     data.approved_by = auditUserName(req) || "system";
     data.approved_at = new Date();
-    syncStatusFromApproved(data, existing);
+    applyApprovedToStatus(data, existing);
     return data;
   }
 
@@ -292,7 +286,7 @@ async function applyShortageApproval(data, { mode, req, existing, autoApprove = 
       data.approved_by = null;
       data.approved_at = null;
     }
-    syncStatusFromApproved(data, null);
+    applyApprovedToStatus(data, null);
     return data;
   }
 
@@ -318,11 +312,11 @@ async function applyShortageApproval(data, { mode, req, existing, autoApprove = 
     fields: data,
     incomingApproved: incoming,
     hasBusinessChanges,
-    alreadyApproved: existing?.approved === true,
+    alreadyApproved: isShortageApproved(existing?.statuscode),
     auditAsName: true,
   });
 
-  syncStatusFromApproved(data, existing);
+  applyApprovedToStatus(data, existing);
   return data;
 }
 
@@ -345,7 +339,8 @@ export const getShortages = async (req, res) => {
     });
 
     const enrichedRows = await enrichShortageRows(result.data || []);
-    res.json({ success: true, ...result, data: enrichedRows });
+    // old_month → violet row on the page (open line from a month before this one)
+    res.json({ success: true, ...result, data: enrichedRows.map((row) => ({ ...row, old_month: isOpenOldLine(row) })) });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
@@ -407,6 +402,9 @@ export const updateShortage = async (req, res) => {
     if (!existing || !recordMatchesForcedGrpname(req, existing)) {
       return res.status(404).json({ success: false, message: "Not found" });
     }
+    // Accepted / Complete = Production has it → locked
+    const lockedMsg = shortageLockedMessage(existing, "edit");
+    if (lockedMsg) return res.status(409).json({ success: false, message: lockedMsg });
 
     const parsed = parseUpdatePayload(req.body);
     if (!parsed.ok) {
@@ -448,6 +446,9 @@ export const deleteShortage = async (req, res) => {
     if (!existing || !recordMatchesForcedGrpname(req, existing)) {
       return res.status(404).json({ success: false, message: "Not found" });
     }
+    // Accepted / Complete = Production has it → locked
+    const lockedMsg = shortageLockedMessage(existing, "delete");
+    if (lockedMsg) return res.status(409).json({ success: false, message: lockedMsg });
 
     await deleteShortages({ id }, { deleted_by: auditUserName(req) });
 
@@ -727,14 +728,15 @@ export const bulkCreateShortages = async (req, res) => {
         let p = 1;
         for (const row of chunk) {
           values.push(
-            `($${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}::date, NULL, true, $${p++}, $${p++}, false, $${p++}, NOW())`
+            `($${p++}, $${p++}, $${p++}, $${p++}, $${p++}, $${p++}::date, NULL, '${shortageStatusText(SHORTAGE_STATUS.APPROVED)}', ${SHORTAGE_STATUS.APPROVED}, $${p++}, $${p++}, false, $${p++}, NOW())`
           );
           params.push(row.itemdcode, row.itemcode, row.grpname || null, type, row.qty, month, user, approvedAt, user);
         }
+        // Bulk lines are approved straight away (status 'approved', statuscode 1)
         await client.query(
           `
           INSERT INTO ${T.SHORTAGE}
-            (itemdcode, itemcode, grpname, type, qty, month, remarks, approved, approved_by, approved_at, is_deleted, created_by, created_at)
+            (itemdcode, itemcode, grpname, type, qty, month, remarks, status, statuscode, approved_by, approved_at, is_deleted, created_by, created_at)
           VALUES ${values.join(", ")}
           `,
           params
@@ -768,45 +770,26 @@ export const getShortageMasterList = async (req, res) => {
       req,
       req.body?.filters && typeof req.body.filters === "object" ? req.body.filters : {}
     );
-    const approved =
-      filters.approved === true || filters.approved === "true" || filters.approved === 1 || filters.approved === "1"
-        ? true
-        : filters.approved === false || filters.approved === "false" || filters.approved === 0 || filters.approved === "0"
-          ? false
-          : null;
-    const fromDate = String(filters.from_date ?? "").trim();
-    const toDate = String(filters.to_date ?? "").trim();
-    const itemdcodeFilter = filters.itemdcode != null && String(filters.itemdcode).trim() !== ""
-      ? parseInt(String(filters.itemdcode), 10)
-      : null;
+    const approved = normalizeApprovedInput(filters.approved);
 
+    // Build WHERE: add("s.col >= ?::date", value) → "?" becomes the next $n placeholder.
     const values = [];
-    const where = [`s.is_deleted = false`];
+    const where = ["s.is_deleted = false"];
+    const add = (sql, value) => {
+      values.push(value);
+      where.push(sql.replace("?", `$${values.length}`));
+    };
 
-    pushMasterTypeFilter(where, values, filters);
-    // Approved report totals = IMS Approved (1) + Production Accepted (4); exclude Rejected/Cancelled.
-    if (approved === true) {
-      where.push(`s.status IN (${SHORTAGE_STATUS.APPROVED}, ${SHORTAGE_STATUS.ACCEPTED})`);
-    } else if (approved === false) {
-      where.push(`s.status = ${SHORTAGE_STATUS.PENDING}`);
-    }
-    if (fromDate) {
-      values.push(fromDate.slice(0, 10));
-      where.push(`s.month::date >= $${values.length}::date`);
-    }
-    if (toDate) {
-      values.push(toDate.slice(0, 10));
-      where.push(`s.month::date <= $${values.length}::date`);
-    }
-    if (Number.isFinite(itemdcodeFilter) && itemdcodeFilter > 0) {
-      values.push(itemdcodeFilter);
-      where.push(`s.itemdcode = $${values.length}`);
-    }
-    const grpname = String(filters.grpname ?? "").trim();
-    if (grpname) {
-      values.push(grpname);
-      where.push(`LOWER(TRIM(COALESCE(s.grpname, ''))) = LOWER($${values.length})`);
-    }
+    add("s.type = ANY(?::text[])", filters.type ? [filters.type] : SHORTAGE_LIST_TYPES);
+    if (filters.grpname) add("LOWER(TRIM(COALESCE(s.grpname, ''))) = LOWER(?)", filters.grpname);
+    if (filters.from_date) add("s.month >= ?::date", String(filters.from_date).slice(0, 10));
+    if (filters.to_date) add("s.month <= ?::date", String(filters.to_date).slice(0, 10));
+    // Approved report = Approved (1) + Accepted (2) + Complete (5); Rejected / Cancelled are left out.
+    if (approved === true) where.push(`s.statuscode IN (${APPROVED_STATUSES})`);
+    if (approved === false) where.push(`s.statuscode = ${SHORTAGE_STATUS.PENDING}`);
+    // Default view: open entries only (Complete lines leave the report)
+    const openSql = openOnlySql(filters.open_only, "s");
+    if (openSql) where.push(openSql);
 
     const rows = await dbQuery(
       `SELECT
@@ -815,11 +798,13 @@ export const getShortageMasterList = async (req, res) => {
          MAX(NULLIF(TRIM(s.itemcode), '')) AS itemcode,
          MAX(NULLIF(TRIM(s.grpname), '')) AS grpname,
          COUNT(*)::int AS entry_count,
-         COALESCE(SUM(COALESCE(s.qty, 0)), 0)::float AS total_shortage_qty,
-         COALESCE(SUM(CASE WHEN s.type = 'PPC' THEN COALESCE(s.qty, 0) ELSE 0 END), 0)::float AS qty_ppc,
-         COALESCE(SUM(CASE WHEN s.type = 'WIP' THEN COALESCE(s.qty, 0) ELSE 0 END), 0)::float AS qty_wip,
-         COALESCE(SUM(CASE WHEN s.type = 'Deviation' THEN COALESCE(s.qty, 0) ELSE 0 END), 0)::float AS qty_deviation,
-         COALESCE(SUM(CASE WHEN s.type = 'Additional' THEN COALESCE(s.qty, 0) ELSE 0 END), 0)::float AS qty_additional
+         bool_or(${openOldMonthSql("s")}) AS old_month,
+         COUNT(*) FILTER (WHERE s.statuscode IN (${APPROVED_STATUSES}))::int AS approved_count,
+         MAX(s.approved_at) FILTER (WHERE s.statuscode IN (${APPROVED_STATUSES})) AS approved_at,
+         STRING_AGG(DISTINCT NULLIF(TRIM(s.approved_by), ''), ', ') FILTER (WHERE s.statuscode IN (${APPROVED_STATUSES})) AS approved_by,
+         COALESCE(SUM(s.qty), 0)::float AS total_shortage_qty,
+         COALESCE(SUM(s.qty) FILTER (WHERE s.type = 'PPC'), 0)::float AS qty_ppc,
+         COALESCE(SUM(s.qty) FILTER (WHERE s.type = 'Additional'), 0)::float AS qty_additional
        FROM ${T.SHORTAGE} s
        WHERE ${where.join(" AND ")}
        GROUP BY s.itemdcode, to_char(s.month, 'YYYY-MM')
@@ -843,11 +828,17 @@ export const getShortageMasterList = async (req, res) => {
         const produced = Number(producedMap.get(`${code}|${ym}`) || 0);
         return {
           id: `master-${r.itemdcode}-${ym}`,
+          old_month: Boolean(r.old_month),
           itemdcode: r.itemdcode,
           itemcode: r.itemcode || String(r.itemdcode),
           grpname: r.grpname || null,
           year_month: ym,
           entry_count: Number(r.entry_count) || 0,
+          approved_count: Number(r.approved_count) || 0,
+          approved_at: r.approved_at || null,
+          approved_by: r.approved_by || null,
+          approved_by_name: r.approved_by || null,
+          approved: Number(r.approved_count) > 0 && Number(r.approved_count) === Number(r.entry_count),
           total_shortage_qty: total,
           type_qty: SHORTAGE_LIST_TYPES.map((typeName, i) => ({
             type: typeName,

@@ -8,7 +8,6 @@ import { logActivity } from "../../../../core/lib/utils/activity/logActivity.js"
 import { parsePositiveIntId } from "../../../../core/lib/utils/query/parseId.js";
 import { getImsMapsSafe, canonicalCode } from "../../../../ims/lib/utils/erp-api/lookup/imsLookup.js";
 import { issueQtyKg } from "../../jc/jobCard.config.js";
-import { loadQtyItemsByShortageIds } from "../../jc/models/jobCard.model.js";
 import { listProdShortageTooling, resetToolingToPending, saveTooling, toolingOf } from "../../shortage/models/primeTooling.model.js";
 
 const ENTITY = "production_tooling";
@@ -40,17 +39,12 @@ async function loadToolingList(surface) {
   if (!toolingRows.length) return [];
 
   const { itemMap } = await getImsMapsSafe();
-  const cards = toolingRows.map((r) => ({
-    docno: r.docno,
-    itemdcode: r.item_dcode,
-  }));
-  const qtyByDoc = await loadQtyItemsByShortageIds(cards);
 
   const out = [];
   for (const row of toolingRows) {
     const primeKey = Number(row.item_dcode);
     const info = itemMap.get(canonicalCode(primeKey)) || {};
-    const { qty = 0 } = qtyByDoc.get(row.docno) || {};
+    const qty = Number(row.saved_qty) || 0; // qty as stored in prod_jc
     const gweight = primeGweight(itemMap, primeKey);
     const total_weight_kg = issueQtyKg(gweight, qty);
     const tooling = toolingOf(row.approved);
@@ -135,7 +129,7 @@ export const deleteToolingRegister = async (req, res) => {
     }
 
     const user = auditUserName(req);
-    const row = await resetToolingToPending(prime_key, user);
+    const row = await resetToolingToPending(prime_key);
     if (!row) {
       return res.status(404).json({ success: false, message: "Register entry not found or already pending." });
     }

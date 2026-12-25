@@ -269,7 +269,7 @@ export const updateAuditController = async (req, res) => {
       return res.json({ success: true, data: existing, message: "No changes" });
     }
 
-    const updated = await updateAudit(fields, { audit_id: id });
+    await updateAudit(fields, { audit_id: id });
     // Fresh audit (with assigned users + locations) also goes to notifications — Record User on Edit / Approve.
     const data = await findAudit({ audit_id: id });
     await log(req, fields.approved === true ? "approve" : "update", id, { updated_fields: fields }, null, data);
